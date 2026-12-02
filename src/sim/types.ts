@@ -164,8 +164,43 @@ export interface RealLifeRecipe {
   steps: string[];
 }
 
+export interface UserProfile {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarColor: string;
+  bio: string;
+  createdAt: string;
+  lastLoginAt: string;
+}
+
+export interface UserStats {
+  recipeCount: number;
+  trailCount: number;
+  avgScore: number;
+  bestScore: number;
+}
+
+export interface RecipeTrail {
+  id: string;
+  userId?: string;
+  recipeId?: string;
+  parentRecipeId?: string;
+  dishTitle: string;
+  outcome: 'saved' | 'forked' | 'experiment' | 'abandoned';
+  score: number;
+  ratingLabel: string;
+  actionCount: number;
+  actionLog: string[];
+  macros: Partial<DishMacros>;
+  hadBurntBits: boolean;
+  createdAt: string;
+}
+
 export interface SavedRecipe {
   id: string;
+  userId?: string;
+  parentRecipeId?: string;
   title: string;
   createdAt: string;
   tags: string[];

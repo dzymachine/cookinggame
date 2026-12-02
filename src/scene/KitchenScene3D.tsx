@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef } from 'react';
-import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Canvas, ThreeEvent, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
@@ -38,6 +38,7 @@ export interface KitchenScene3DProps {
   station: StationId;
   mood: LightingMood;
   activePrepItem: KitchenItem | null;
+  basketCount: number;
   pan: VesselState;
   pot: VesselState;
   oven: VesselState;
@@ -47,20 +48,115 @@ export interface KitchenScene3DProps {
   pourActiveColor: string | null;
   pourTargetStation: 'pan' | 'pot' | 'oven' | 'plating' | null;
   feelPulse: number;
+  isHomeOverview?: boolean;
+  dockOpen?: boolean;
   onCaptureReady: (captureFn: () => string) => void;
   onStatsUpdate?: (stats: SceneStats) => void;
+  onHoverHint?: (hint: string | null) => void;
+  onClickPantryItem?: (defId: string) => void;
+  onClickCuttingBoard?: () => void;
+  onClickSkillet?: () => void;
+  onClickStockpot?: () => void;
+  onClickBurnerKnob?: (vessel: 'pan' | 'pot') => void;
+  onClickOven?: () => void;
+  onClickPlate?: () => void;
 }
 
 const CAMERA_PRESETS: Record<
   StationId,
   { pos: [number, number, number]; target: [number, number, number] }
 > = {
-  pantry: { pos: [-2.45, 1.72, 1.78], target: [-2.45, 1.24, -0.32] },
-  prep: { pos: [-0.68, 1.72, 1.06], target: [-0.72, 0.94, 0.02] },
-  stove: { pos: [1.18, 1.92, 1.32], target: [1.12, 0.96, -0.06] },
-  oven: { pos: [1.16, 0.68, 1.56], target: [1.12, 0.42, -0.15] },
-  plating: { pos: [3.08, 1.66, 0.98], target: [3.05, 0.94, 0.02] },
+  pantry: { pos: [-2.75, 1.66, 1.88], target: [-2.75, 1.24, -0.25] },
+  prep: { pos: [-0.95, 1.72, 1.06], target: [-0.95, 0.94, 0.02] },
+  stove: { pos: [0.95, 1.92, 1.32], target: [0.95, 0.96, -0.06] },
+  oven: { pos: [0.95, 0.68, 1.56], target: [0.95, 0.42, -0.15] },
+  plating: { pos: [2.85, 1.66, 0.98], target: [2.85, 0.94, 0.02] },
   recipe_book: { pos: [0.15, 2.25, 3.35], target: [0.35, 1.15, -0.2] },
+};
+
+const HOME_CAMERA = {
+  pos: [-0.15, 2.15, 3.65] as [number, number, number],
+  target: [0.1, 1.15, -0.25] as [number, number, number],
+};
+
+interface InteractivePropProps {
+  label: string;
+  position?: [number, number, number];
+  hoverScale?: number;
+  onHoverHint?: (hint: string | null) => void;
+  onActivate?: () => void;
+  children: React.ReactNode;
+}
+
+const InteractiveProp: React.FC<InteractivePropProps> = ({
+  label,
+  position = [0, 0, 0],
+  hoverScale = 1.09,
+  onHoverHint,
+  onActivate,
+  children,
+}) => {
+  const [hovered, setHovered] = useState(false);
+  const [pop, setPop] = useState(0);
+  const groupRef = useRef<THREE.Group>(null);
+
+  useFrame((_, rawDelta) => {
+    if (!groupRef.current) return;
+    const dt = Math.min(rawDelta, 1 / 30);
+    const target = hovered ? hoverScale : 1;
+    const bump = pop > 0 ? 0.12 * pop : 0;
+    const s = THREE.MathUtils.lerp(groupRef.current.scale.x, target + bump, 1 - Math.exp(-dt * 14));
+    groupRef.current.scale.setScalar(s);
+    if (pop > 0) {
+      setPop((p) => Math.max(0, p - dt * 5));
+    }
+  });
+
+  useEffect(() => {
+    return () => {
+      if (hovered) {
+        document.body.style.cursor = 'auto';
+      }
+    };
+  }, [hovered]);
+
+  const handleOver = (e: ThreeEvent<PointerEvent>) => {
+    e.stopPropagation();
+    setHovered(true);
+    document.body.style.cursor = 'pointer';
+    onHoverHint?.(label);
+  };
+
+  const handleOut = (e: ThreeEvent<PointerEvent>) => {
+    e.stopPropagation();
+    setHovered(false);
+    document.body.style.cursor = 'auto';
+    onHoverHint?.(null);
+  };
+
+  const handleClick = (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    setPop(1);
+    onActivate?.();
+  };
+
+  return (
+    <group
+      ref={groupRef}
+      position={position}
+      onPointerOver={handleOver}
+      onPointerOut={handleOut}
+      onClick={handleClick}
+    >
+      {children}
+      {hovered && (
+        <mesh position={[0, 0.008, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <ringGeometry args={[0.09, 0.125, 20]} />
+          <meshBasicMaterial color="#ffd66b" transparent opacity={0.85} side={THREE.DoubleSide} />
+        </mesh>
+      )}
+    </group>
+  );
 };
 
 const RoundedBlock: React.FC<{
@@ -136,6 +232,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
   station,
   mood,
   activePrepItem,
+  basketCount,
   pan,
   pot,
   oven,
@@ -145,11 +242,21 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
   pourActiveColor,
   pourTargetStation,
   feelPulse,
+  isHomeOverview = false,
+  dockOpen = true,
   onCaptureReady,
   onStatsUpdate,
+  onHoverHint,
+  onClickPantryItem,
+  onClickCuttingBoard,
+  onClickSkillet,
+  onClickStockpot,
+  onClickBurnerKnob,
+  onClickOven,
+  onClickPlate,
 }) => {
   const { camera, gl, scene } = useThree();
-  const lookAtCurrent = useRef(new THREE.Vector3(-0.95, 0.94, 0.02));
+  const lookAtCurrent = useRef(new THREE.Vector3(-0.72, 0.94, 0.02));
   const targetPos = useRef(new THREE.Vector3());
   const targetLook = useRef(new THREE.Vector3());
 
@@ -165,8 +272,9 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
   const lastFeelPulseRef = useRef(feelPulse);
   const feedbackRef = useRef<FeedbackController | null>(null);
   const statsAccumRef = useRef({ frames: 0, elapsed: 0, tick: 0 });
+  const homeAngleRef = useRef(0);
 
-  // Environment IBL via RoomEnvironment + PMREMGenerator (VisualKit craft rule #1)
+  // Environment IBL via RoomEnvironment + PMREMGenerator
   useEffect(() => {
     const pmrem = new THREE.PMREMGenerator(gl);
     const roomEnv = new RoomEnvironment();
@@ -208,7 +316,10 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
       createSunLight({
         color: mood === 'morning' ? 0xfff5e4 : 0xffbe7b,
         intensity: mood === 'morning' ? 2.3 : 2.6,
-        position: mood === 'morning' ? { x: -4.5, y: 6.2, z: 3.8 } : { x: 5.5, y: 4.0, z: 3.2 },
+        position:
+          mood === 'morning'
+            ? { x: -4.5, y: 6.2, z: 3.8 }
+            : { x: 5.5, y: 4.0, z: 3.2 },
         target: { x: 0.4, y: 0.9, z: 0 },
         radius: 6.5,
         mapSize: 1024,
@@ -230,7 +341,8 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
     () =>
       createSkyGradient({
         radius: 60,
-        sunDirection: mood === 'morning' ? [-0.35, 0.35, -0.85] : [0.45, 0.14, -0.88],
+        sunDirection:
+          mood === 'morning' ? [-0.35, 0.35, -0.85] : [0.45, 0.14, -0.88],
         zenith: mood === 'morning' ? 0x6eaee6 : 0x4b4276,
         horizon: mood === 'morning' ? 0xfff0d9 : 0xffa66b,
         ground: mood === 'morning' ? 0xead7c3 : 0xb3745b,
@@ -240,7 +352,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
     [mood]
   );
 
-  // Real normal-mapped ceramic subway tile backsplash via VisualKit SurfacePattern.BLOCKWORK!
+  // Normal-mapped ceramic subway tile backsplash via VisualKit SurfacePattern.BLOCKWORK
   const backsplashMat = useMemo(
     () =>
       createSurfaceMaterial({
@@ -254,7 +366,6 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
     [mood]
   );
 
-  // Reusable PBR materials from VisualKit MaterialPreset
   const mats = useMemo(() => {
     return {
       castIron: createMaterial(MaterialPreset.GUNMETAL, {
@@ -286,7 +397,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
       }),
       glass: createMaterial(MaterialPreset.GLASS, {
         color: 0xdcf4ff,
-        opacity: 0.38,
+        opacity: 0.36,
         transparent: true,
       }),
       skin: createMaterial(MaterialPreset.PLASTIC, {
@@ -304,7 +415,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
     };
   }, []);
 
-  // Pooled GPU ParticleSystems from OpenGame VfxKit.js!
+  // Pooled GPU ParticleSystems from OpenGame VfxKit.js
   const vfx = useMemo(() => {
     const steam = new ParticleSystem({
       maxParticles: 90,
@@ -410,12 +521,15 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
     };
   }, [vfx, backsplashMat, mats]);
 
-  // Trigger chop / stir / feel animations when props pulse
   useEffect(() => {
     if (chopPulse !== lastChopPulseRef.current) {
       lastChopPulseRef.current = chopPulse;
       chopAnimRef.current = 1.0;
-      feedbackRef.current?.trigger({ strength: 0.024, duration: 0.12, fovKick: 0.5 });
+      feedbackRef.current?.trigger({
+        strength: 0.024,
+        duration: 0.12,
+        fovKick: 0.5,
+      });
     }
   }, [chopPulse]);
 
@@ -423,14 +537,22 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
     if (stirPulse !== lastStirPulseRef.current) {
       lastStirPulseRef.current = stirPulse;
       stirAnimRef.current = 1.0;
-      feedbackRef.current?.trigger({ strength: 0.015, duration: 0.14, fovKick: 0.3 });
+      feedbackRef.current?.trigger({
+        strength: 0.015,
+        duration: 0.14,
+        fovKick: 0.3,
+      });
     }
   }, [stirPulse]);
 
   useEffect(() => {
     if (feelPulse !== lastFeelPulseRef.current) {
       lastFeelPulseRef.current = feelPulse;
-      feedbackRef.current?.trigger({ strength: 0.02, duration: 0.15, fovKick: 0.5 });
+      feedbackRef.current?.trigger({
+        strength: 0.02,
+        duration: 0.15,
+        fovKick: 0.5,
+      });
     }
   }, [feelPulse]);
 
@@ -439,27 +561,37 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
   useFrame((_, rawDelta) => {
     const dt = Math.min(rawDelta, 1 / 30);
 
-    // 1. Smooth damped first-person camera snap between stations
-    const preset = CAMERA_PRESETS[station];
-    targetPos.current.set(...preset.pos);
-    targetLook.current.set(...preset.target);
+    // 1. Smooth camera snap (or gentle cinematic drift on Home page)
+    if (isHomeOverview) {
+      homeAngleRef.current += dt * 0.18;
+      targetPos.current.set(
+        HOME_CAMERA.pos[0] + Math.sin(homeAngleRef.current) * 0.45,
+        HOME_CAMERA.pos[1],
+        HOME_CAMERA.pos[2]
+      );
+      targetLook.current.set(...HOME_CAMERA.target);
+    } else {
+      const preset = CAMERA_PRESETS[station];
+      const dockShiftX = dockOpen && station !== 'recipe_book' ? 0.24 : 0;
+      targetPos.current.set(preset.pos[0] + dockShiftX, preset.pos[1], preset.pos[2]);
+      targetLook.current.set(preset.target[0] + dockShiftX, preset.target[1], preset.target[2]);
+    }
 
     const damp = 1 - Math.exp(-dt * 9.5);
     camera.position.lerp(targetPos.current, damp);
     lookAtCurrent.current.lerp(targetLook.current, damp);
 
-    // Apply subtle GameFeel impulse
     const pulse = feedbackRef.current?.update(dt);
     if (pulse && pulse.offset.lengthSq() > 0) {
       camera.position.add(pulse.offset);
     }
     camera.lookAt(lookAtCurrent.current);
 
-    // 2. Animate Chef's Knife & Hand on Prep Board
+    // 2. Chef's Knife & Hand on Prep Board
     if (knifeGroupRef.current) {
       if (chopAnimRef.current > 0) {
         chopAnimRef.current = Math.max(0, chopAnimRef.current - dt * 1.9);
-        const phase = (1 - chopAnimRef.current) * Math.PI * 6; // 3 crisp chops!
+        const phase = (1 - chopAnimRef.current) * Math.PI * 6;
         const dip = Math.abs(Math.sin(phase));
         knifeGroupRef.current.position.set(
           -0.95 + Math.sin(phase * 0.5) * 0.04,
@@ -469,7 +601,6 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
         knifeGroupRef.current.rotation.set(-0.22 - dip * 0.28, 0.2, 0);
         if (knifeHandRef.current) knifeHandRef.current.visible = true;
       } else {
-        // Resting neatly beside the cutting board
         knifeGroupRef.current.position.lerp(
           new THREE.Vector3(-0.66, 0.96, 0.14),
           1 - Math.exp(-dt * 8)
@@ -479,7 +610,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
       }
     }
 
-    // 3. Animate Chef's Wooden Spoon stirring the Skillet
+    // 3. Wooden Spoon stirring Skillet
     if (spoonGroupRef.current) {
       if (stirAnimRef.current > 0) {
         stirAnimRef.current = Math.max(0, stirAnimRef.current - dt * 1.1);
@@ -496,7 +627,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
       }
     }
 
-    // 4. Emit VfxKit steam / caramel glow / char smoke / pour stream
+    // 4. Pooled GPU VFX
     emitTimers.current.steam += dt;
     emitTimers.current.smoke += dt;
     emitTimers.current.pour += dt;
@@ -542,7 +673,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
     vfx.smoke.update(dt, camera);
     vfx.pour.update(dt, camera);
 
-    // 5. Report real renderer telemetry for window.__omGame.getStats()
+    // 5. Renderer telemetry
     statsAccumRef.current.frames += 1;
     statsAccumRef.current.elapsed += rawDelta;
     statsAccumRef.current.tick += 1;
@@ -578,7 +709,6 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
       <primitive object={sunLight.target} />
       <primitive object={fillLight} />
 
-      {/* Warm kitchen bounce point light */}
       <pointLight
         position={[0.5, 2.5, 1.6]}
         intensity={mood === 'morning' ? 0.9 : 1.15}
@@ -586,20 +716,17 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
         distance={10}
       />
 
-      {/* OpenGame VfxKit pooled GPU particles */}
       <primitive object={vfx.steam.object3D} />
       <primitive object={vfx.caramel.object3D} />
       <primitive object={vfx.smoke.object3D} />
       <primitive object={vfx.pour.object3D} />
 
       {/* ==================== KITCHEN ARCHITECTURE ==================== */}
-      {/* Cozy tiled floor */}
       <mesh position={[0, 0, 0.5]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
         <planeGeometry args={[12, 8]} />
         <meshStandardMaterial color="#e8d6c3" roughness={0.85} />
       </mesh>
 
-      {/* Main sunlit walls (left/right of arched window) + VisualKit normal-mapped ceramic backsplash */}
       <mesh position={[0, 1.48, -0.78]} receiveShadow>
         <boxGeometry args={[8.6, 1.24, 0.08]} />
         <primitive object={backsplashMat} attach="material" />
@@ -617,14 +744,13 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
         <meshStandardMaterial color="#fff3e4" roughness={0.9} />
       </mesh>
 
-      {/* Cozy Wooden Window Frame looking out onto VisualKit SkyGradient */}
+      {/* Window Frame & Herbs */}
       <group position={[0, 2.48, -0.8]}>
         <RoundedBlock width={4.0} height={0.09} depth={0.18} color={0xd9a87c} position={[0, -0.38, 0]} />
         <RoundedBlock width={4.0} height={0.09} depth={0.18} color={0xd9a87c} position={[0, 0.42, 0]} />
         <RoundedBlock width={0.09} height={0.85} depth={0.18} color={0xd9a87c} position={[-1.96, 0.02, 0]} />
         <RoundedBlock width={0.09} height={0.85} depth={0.18} color={0xd9a87c} position={[1.96, 0.02, 0]} />
         <RoundedBlock width={0.06} height={0.82} depth={0.12} color={0xd9a87c} position={[0, 0.02, 0]} />
-        {/* Cute windowsill terracotta herb pots */}
         {[-1.35, 1.35].map((x, idx) => (
           <group key={idx} position={[x, -0.25, 0.05]}>
             <mesh castShadow>
@@ -639,7 +765,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
         ))}
       </group>
 
-      {/* Main Butcher-Block Countertop (left & right of stove range) */}
+      {/* Butcher-Block Countertops */}
       <RoundedBlock
         width={4.3}
         height={0.1}
@@ -659,7 +785,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
         position={[2.95, 0.85, -0.15]}
       />
 
-      {/* Sage-Mint Lower Cabinets with Brass Knobs */}
+      {/* Sage-Mint Lower Cabinets */}
       <RoundedBlock
         width={4.2}
         height={0.8}
@@ -685,71 +811,224 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
         </mesh>
       ))}
 
-      {/* ==================== STATION 1: COZY PANTRY SHELF (x = -2.75) ==================== */}
+      {/* ==================== STATION 1: DIRECT-CLICK 3D PANTRY (x = -2.75) ==================== */}
       <group position={[-2.75, 0.9, -0.25]}>
-        {/* Wooden pantry shelves */}
-        <RoundedBlock width={1.35} height={0.06} depth={0.44} color={0xc99361} position={[0, 0.42, -0.16]} />
-        <RoundedBlock width={1.35} height={0.06} depth={0.44} color={0xc99361} position={[0, 0.88, -0.16]} />
-        {/* Wooden produce crate on counter */}
-        <RoundedBlock width={0.62} height={0.18} depth={0.4} color={0xb87e4b} position={[-0.22, 0.09, 0.08]} />
-        {/* Low-poly pantry onions & tomatoes inside crate */}
-        <mesh position={[-0.36, 0.22, 0.08]} castShadow>
-          <dodecahedronGeometry args={[0.09, 1]} />
-          <meshStandardMaterial color="#d9a45b" roughness={0.6} />
-        </mesh>
-        <mesh position={[-0.18, 0.22, 0.14]} castShadow>
-          <dodecahedronGeometry args={[0.085, 1]} />
-          <meshStandardMaterial color="#e64937" roughness={0.35} />
-        </mesh>
-        <mesh position={[-0.08, 0.21, 0.02]} castShadow>
-          <dodecahedronGeometry args={[0.07, 1]} />
-          <meshStandardMaterial color="#f6f1e0" roughness={0.5} />
-        </mesh>
-        {/* Olive Oil Green Glass Cruet */}
-        <group position={[0.32, 0.16, 0.06]}>
-          <mesh castShadow>
-            <cylinderGeometry args={[0.06, 0.08, 0.28, 12]} />
+        {/* Shelves & Crate */}
+        <RoundedBlock width={1.45} height={0.06} depth={0.44} color={0xc99361} position={[0, 0.42, -0.16]} />
+        <RoundedBlock width={1.45} height={0.06} depth={0.44} color={0xc99361} position={[0, 0.88, -0.16]} />
+        <RoundedBlock width={0.68} height={0.12} depth={0.42} color={0xb87e4b} position={[-0.36, 0.06, 0.14]} />
+
+        {/* COUNTER CRATE: Yellow Onion, Roma Tomato, Garlic */}
+        <InteractiveProp
+          label="Click to grab Yellow Onion (+1)"
+          position={[-0.56, 0.13, 0.14]}
+          onHoverHint={onHoverHint}
+          onActivate={() => onClickPantryItem?.('yellow_onion')}
+        >
+          <mesh position={[0, 0.08, 0]} scale={[1.05, 0.92, 1.05]} castShadow>
+            <dodecahedronGeometry args={[0.095, 1]} />
+            <meshPhysicalMaterial color="#d9a45b" roughness={0.55} />
+          </mesh>
+          <mesh position={[0, 0.18, 0]} castShadow>
+            <coneGeometry args={[0.025, 0.06, 6]} />
+            <meshStandardMaterial color="#8a9a5b" roughness={0.75} />
+          </mesh>
+        </InteractiveProp>
+
+        <InteractiveProp
+          label="Click to grab Roma Tomato (+1)"
+          position={[-0.35, 0.13, 0.18]}
+          onHoverHint={onHoverHint}
+          onActivate={() => onClickPantryItem?.('tomato')}
+        >
+          <mesh position={[0, 0.08, 0]} scale={[0.92, 1.1, 0.92]} castShadow>
+            <dodecahedronGeometry args={[0.088, 1]} />
+            <meshPhysicalMaterial color="#e64937" roughness={0.28} clearcoat={0.65} />
+          </mesh>
+          <mesh position={[0, 0.17, 0]} castShadow>
+            <coneGeometry args={[0.036, 0.03, 5]} />
+            <meshStandardMaterial color="#3f7d3a" roughness={0.7} />
+          </mesh>
+        </InteractiveProp>
+
+        <InteractiveProp
+          label="Click to grab Garlic Clove (+1)"
+          position={[-0.14, 0.13, 0.12]}
+          onHoverHint={onHoverHint}
+          onActivate={() => onClickPantryItem?.('garlic')}
+        >
+          <mesh position={[-0.03, 0.06, 0]} scale={[0.85, 1.2, 0.85]} castShadow>
+            <dodecahedronGeometry args={[0.055, 1]} />
+            <meshPhysicalMaterial color="#f6f1e0" roughness={0.5} />
+          </mesh>
+          <mesh position={[0.03, 0.06, 0.02]} scale={[0.85, 1.2, 0.85]} castShadow>
+            <dodecahedronGeometry args={[0.055, 1]} />
+            <meshPhysicalMaterial color="#f6f1e0" roughness={0.5} />
+          </mesh>
+        </InteractiveProp>
+
+        {/* COUNTER RIGHT: Chicken Breast Tray, Butter Dish, Olive Oil Cruet */}
+        <InteractiveProp
+          label="Click to grab Chicken Breast (+1)"
+          position={[0.14, 0.01, 0.24]}
+          onHoverHint={onHoverHint}
+          onActivate={() => onClickPantryItem?.('chicken_breast')}
+        >
+          <mesh position={[0, 0.015, 0]} receiveShadow>
+            <boxGeometry args={[0.26, 0.022, 0.18]} />
+            <primitive object={mats.creamCeramic} attach="material" />
+          </mesh>
+          <mesh position={[0, 0.055, 0]} scale={[1.3, 0.5, 0.85]} castShadow>
+            <dodecahedronGeometry args={[0.08, 1]} />
+            <meshPhysicalMaterial color="#f4c2c2" roughness={0.42} clearcoat={0.2} />
+          </mesh>
+        </InteractiveProp>
+
+        <InteractiveProp
+          label="Click to grab Unsalted Butter (+1 tbsp)"
+          position={[0.42, 0.01, 0.24]}
+          onHoverHint={onHoverHint}
+          onActivate={() => onClickPantryItem?.('butter')}
+        >
+          <mesh position={[0, 0.012, 0]} receiveShadow>
+            <boxGeometry args={[0.2, 0.02, 0.14]} />
+            <primitive object={mats.creamCeramic} attach="material" />
+          </mesh>
+          <mesh position={[0, 0.055, 0]} castShadow>
+            <boxGeometry args={[0.14, 0.068, 0.085]} />
+            <meshPhysicalMaterial color="#fce883" roughness={0.32} clearcoat={0.35} />
+          </mesh>
+        </InteractiveProp>
+
+        <InteractiveProp
+          label="Olive Oil (pour directly at Stove or Plate)"
+          position={[0.62, 0.01, 0.04]}
+          onHoverHint={onHoverHint}
+          onActivate={() => onClickPantryItem?.('olive_oil')}
+        >
+          <mesh position={[0, 0.14, 0]} castShadow>
+            <cylinderGeometry args={[0.055, 0.075, 0.26, 12]} />
             <meshPhysicalMaterial color="#6d8f3a" roughness={0.14} clearcoat={0.9} transparent opacity={0.88} />
           </mesh>
-          <mesh position={[0, 0.19, 0]} castShadow>
-            <cylinderGeometry args={[0.022, 0.04, 0.12, 10]} />
+          <mesh position={[0, 0.31, 0]} castShadow>
+            <cylinderGeometry args={[0.02, 0.036, 0.11, 10]} />
             <meshPhysicalMaterial color="#6d8f3a" roughness={0.14} clearcoat={0.9} />
           </mesh>
-          <mesh position={[0, 0.26, 0]}>
-            <cylinderGeometry args={[0.02, 0.018, 0.04, 8]} />
+        </InteractiveProp>
+
+        {/* MIDDLE SHELF: Pasta Jar, Chicken Stock, Salt Cellar, Pepper Mill */}
+        <InteractiveProp
+          label="Click to grab Artisan Pasta (+1 cup)"
+          position={[-0.44, 0.45, -0.14]}
+          onHoverHint={onHoverHint}
+          onActivate={() => onClickPantryItem?.('pasta')}
+        >
+          <mesh position={[0, 0.13, 0]} castShadow>
+            <cylinderGeometry args={[0.085, 0.085, 0.26, 12]} />
+            <meshPhysicalMaterial color="#f5df96" roughness={0.22} clearcoat={0.7} />
+          </mesh>
+          <mesh position={[0, 0.27, 0]} castShadow>
+            <cylinderGeometry args={[0.072, 0.072, 0.035, 12]} />
             <primitive object={mats.woodHandle} attach="material" />
           </mesh>
-        </group>
-        {/* Shelf jars (pasta, stock, salt, pepper) */}
-        <mesh position={[-0.38, 0.58, -0.14]} castShadow>
-          <cylinderGeometry args={[0.08, 0.08, 0.26, 12]} />
-          <meshPhysicalMaterial color="#f5df96" roughness={0.22} clearcoat={0.7} />
-        </mesh>
-        <mesh position={[-0.08, 0.56, -0.14]} castShadow>
-          <cylinderGeometry args={[0.075, 0.075, 0.22, 12]} />
-          <meshPhysicalMaterial color="#e6a947" roughness={0.22} clearcoat={0.7} />
-        </mesh>
-        <mesh position={[0.22, 0.54, -0.14]} castShadow>
-          <cylinderGeometry args={[0.065, 0.075, 0.16, 10]} />
-          <primitive object={mats.creamCeramic} attach="material" />
-        </mesh>
-        <mesh position={[0.42, 0.57, -0.14]} castShadow>
-          <cylinderGeometry args={[0.042, 0.052, 0.22, 10]} />
-          <primitive object={mats.woodHandle} attach="material" />
-        </mesh>
-        {/* Top shelf bowls & lemon basket */}
-        <mesh position={[-0.25, 0.99, -0.14]} castShadow>
-          <cylinderGeometry args={[0.14, 0.09, 0.14, 14]} />
-          <primitive object={mats.creamCeramic} attach="material" />
-        </mesh>
-        <mesh position={[0.22, 0.98, -0.14]} castShadow>
-          <dodecahedronGeometry args={[0.08, 1]} />
-          <meshStandardMaterial color="#f7e868" roughness={0.45} />
-        </mesh>
+        </InteractiveProp>
+
+        <InteractiveProp
+          label="Chicken Stock (pour directly at Stove)"
+          position={[-0.12, 0.45, -0.14]}
+          onHoverHint={onHoverHint}
+          onActivate={() => onClickPantryItem?.('chicken_stock')}
+        >
+          <mesh position={[0, 0.12, 0]} castShadow>
+            <cylinderGeometry args={[0.078, 0.082, 0.24, 12]} />
+            <meshPhysicalMaterial color="#e6a947" roughness={0.2} clearcoat={0.75} />
+          </mesh>
+        </InteractiveProp>
+
+        <InteractiveProp
+          label="Kosher Salt (hold-sprinkle at Stove or Plate)"
+          position={[0.2, 0.45, -0.14]}
+          onHoverHint={onHoverHint}
+          onActivate={() => onClickPantryItem?.('kosher_salt')}
+        >
+          <mesh position={[0, 0.08, 0]} castShadow>
+            <cylinderGeometry args={[0.068, 0.078, 0.16, 12]} />
+            <primitive object={mats.creamCeramic} attach="material" />
+          </mesh>
+        </InteractiveProp>
+
+        <InteractiveProp
+          label="Black Pepper (hold-sprinkle at Stove or Plate)"
+          position={[0.45, 0.45, -0.14]}
+          onHoverHint={onHoverHint}
+          onActivate={() => onClickPantryItem?.('black_pepper')}
+        >
+          <mesh position={[0, 0.12, 0]} castShadow>
+            <cylinderGeometry args={[0.04, 0.052, 0.24, 10]} />
+            <primitive object={mats.woodHandle} attach="material" />
+          </mesh>
+          <mesh position={[0, 0.25, 0]} castShadow>
+            <sphereGeometry args={[0.042, 10, 10]} />
+            <primitive object={mats.woodHandle} attach="material" />
+          </mesh>
+        </InteractiveProp>
+
+        {/* TOP SHELF: Farm Egg Bowl & Fresh Lemons */}
+        <InteractiveProp
+          label="Click to grab Farm Egg (+1)"
+          position={[-0.26, 0.91, -0.14]}
+          onHoverHint={onHoverHint}
+          onActivate={() => onClickPantryItem?.('egg')}
+        >
+          <mesh position={[0, 0.06, 0]} castShadow>
+            <cylinderGeometry args={[0.14, 0.09, 0.12, 14]} />
+            <primitive object={mats.creamCeramic} attach="material" />
+          </mesh>
+          <mesh position={[-0.04, 0.12, 0]} scale={[1, 1.25, 1]} castShadow>
+            <dodecahedronGeometry args={[0.052, 1]} />
+            <meshPhysicalMaterial color="#f6e7d4" roughness={0.45} />
+          </mesh>
+          <mesh position={[0.04, 0.12, 0.02]} scale={[1, 1.25, 1]} castShadow>
+            <dodecahedronGeometry args={[0.052, 1]} />
+            <meshPhysicalMaterial color="#f6e7d4" roughness={0.45} />
+          </mesh>
+        </InteractiveProp>
+
+        <InteractiveProp
+          label="Fresh Lemon Juice (pour at Stove or Plate)"
+          position={[0.24, 0.91, -0.14]}
+          onHoverHint={onHoverHint}
+          onActivate={() => onClickPantryItem?.('lemon')}
+        >
+          <mesh position={[0, 0.06, 0]} castShadow>
+            <cylinderGeometry args={[0.13, 0.085, 0.11, 14]} />
+            <primitive object={mats.sageEnamel} attach="material" />
+          </mesh>
+          <mesh position={[-0.03, 0.12, 0]} scale={[1.25, 0.9, 0.9]} castShadow>
+            <dodecahedronGeometry args={[0.065, 1]} />
+            <meshStandardMaterial color="#f7e868" roughness={0.4} />
+          </mesh>
+          <mesh position={[0.04, 0.11, 0.03]} scale={[1.25, 0.9, 0.9]} castShadow>
+            <dodecahedronGeometry args={[0.06, 1]} />
+            <meshStandardMaterial color="#f7e868" roughness={0.4} />
+          </mesh>
+        </InteractiveProp>
       </group>
 
-      {/* ==================== STATION 2: PREP CUTTING BOARD (x = -0.95) ==================== */}
-      <group position={[-0.95, 0.9, 0.02]}>
+      {/* ==================== STATION 2: CLICKABLE PREP CUTTING BOARD (x = -0.95) ==================== */}
+      <InteractiveProp
+        label={
+          station === 'prep'
+            ? activePrepItem
+              ? 'Click board or knife to cycle cut style'
+              : 'Empty cutting board — click Pantry items to add'
+            : 'Click to jump to Prep Cutting Board'
+        }
+        position={[-0.95, 0.9, 0.02]}
+        hoverScale={1.03}
+        onHoverHint={onHoverHint}
+        onActivate={onClickCuttingBoard}
+      >
         <ContactShadowDisk radius={0.46} opacity={0.25} position={[0, 0.005, 0]} />
         <RoundedBlock
           width={0.76}
@@ -760,25 +1039,28 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
           color={0xc98b52}
           position={[0, 0.028, 0]}
         />
-        {/* Active ingredient being prepped */}
         {activePrepItem && (
           <FoodMesh3D item={activePrepItem} position={[0, 0.058, 0]} scale={1.15} />
         )}
-      </group>
+      </InteractiveProp>
 
-      {/* Animated Low-Poly Chef's Knife & Cute Stylized Hand */}
-      <group ref={knifeGroupRef} position={[-0.66, 0.96, 0.14]}>
-        {/* Knife Handle */}
+      {/* Animated Low-Poly Chef's Knife & Hand */}
+      <group
+        ref={knifeGroupRef}
+        position={[-0.66, 0.96, 0.14]}
+        onClick={(e) => {
+          e.stopPropagation();
+          onClickCuttingBoard?.();
+        }}
+      >
         <mesh position={[0, 0, 0.14]} castShadow>
           <boxGeometry args={[0.038, 0.042, 0.16]} />
           <primitive object={mats.woodHandle} attach="material" />
         </mesh>
-        {/* Steel Chef's Blade */}
         <mesh position={[0, -0.008, -0.07]} castShadow>
           <boxGeometry args={[0.008, 0.075, 0.28]} />
           <primitive object={mats.steelBlade} attach="material" />
         </mesh>
-        {/* Cute Stylized Chef Hand gripping handle during chop */}
         <group ref={knifeHandRef} position={[0.01, 0.04, 0.16]} visible={false}>
           <mesh castShadow>
             <dodecahedronGeometry args={[0.065, 1]} />
@@ -791,19 +1073,14 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
         </group>
       </group>
 
-      {/* ==================== STATION 3 & 4: STOVE RANGE + BUILT-IN OVEN (x = 0.95) ==================== */}
+      {/* ==================== STATION 3 & 4: CLICKABLE STOVE RANGE + OVEN (x = 0.95) ==================== */}
       <group position={[0.95, 0, -0.14]}>
-        {/* Hollow Framed Cream Stove/Oven Cabinet (open front cavity for Oven Window!) */}
-        {/* Back panel */}
+        {/* Hollow Framed Cream Stove/Oven Cabinet */}
         <RoundedBlock width={1.72} height={0.9} depth={0.46} radius={0.03} preset={MaterialPreset.PLASTIC} color={0xfff7ec} position={[0, 0.45, -0.35]} />
-        {/* Left & Right framing pillars */}
         <RoundedBlock width={0.28} height={0.9} depth={1.16} radius={0.03} preset={MaterialPreset.PLASTIC} color={0xfff7ec} position={[-0.72, 0.45, 0]} />
         <RoundedBlock width={0.28} height={0.9} depth={1.16} radius={0.03} preset={MaterialPreset.PLASTIC} color={0xfff7ec} position={[0.72, 0.45, 0]} />
-        {/* Top control console fascia */}
         <RoundedBlock width={1.72} height={0.2} depth={1.16} radius={0.03} preset={MaterialPreset.PLASTIC} color={0xfff7ec} position={[0, 0.8, 0]} />
-        {/* Bottom oven plinth */}
         <RoundedBlock width={1.72} height={0.14} depth={1.16} radius={0.03} preset={MaterialPreset.PLASTIC} color={0xfff7ec} position={[0, 0.07, 0]} />
-        {/* Dark Enamel Stovetop Plate */}
         <RoundedBlock
           width={1.62}
           height={0.03}
@@ -814,20 +1091,47 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
           position={[0, 0.915, 0]}
         />
 
-        {/* Stove Front Control Dials */}
-        {[-0.52, -0.22, 0.22, 0.52].map((x, idx) => (
-          <mesh
-            key={idx}
-            position={[x, 0.82, 0.6]}
-            rotation={[Math.PI / 2, 0, 0]}
-            castShadow
-          >
-            <cylinderGeometry args={[0.042, 0.048, 0.05, 12]} />
+        {/* CLICKABLE BRASS BURNER KNOBS */}
+        <InteractiveProp
+          label={`Click knob to cycle Skillet heat (currently ${pan.heatLevel.replace('_', '-')})`}
+          position={[-0.48, 0.82, 0.6]}
+          hoverScale={1.18}
+          onHoverHint={onHoverHint}
+          onActivate={() => onClickBurnerKnob?.('pan')}
+        >
+          <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
+            <cylinderGeometry args={[0.044, 0.05, 0.052, 12]} />
             <primitive object={mats.brass} attach="material" />
           </mesh>
-        ))}
+        </InteractiveProp>
 
-        {/* LEFT BURNER RING (Skillet) */}
+        <InteractiveProp
+          label={`Click knob to cycle Oven temp (currently ${oven.ovenTemp === 0 ? 'Off' : `${oven.ovenTemp}°F`})`}
+          position={[0.0, 0.82, 0.6]}
+          hoverScale={1.18}
+          onHoverHint={onHoverHint}
+          onActivate={onClickOven}
+        >
+          <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
+            <cylinderGeometry args={[0.044, 0.05, 0.052, 12]} />
+            <primitive object={mats.brass} attach="material" />
+          </mesh>
+        </InteractiveProp>
+
+        <InteractiveProp
+          label={`Click knob to cycle Stockpot heat (currently ${pot.heatLevel.replace('_', '-')})`}
+          position={[0.48, 0.82, 0.6]}
+          hoverScale={1.18}
+          onHoverHint={onHoverHint}
+          onActivate={() => onClickBurnerKnob?.('pot')}
+        >
+          <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
+            <cylinderGeometry args={[0.044, 0.05, 0.052, 12]} />
+            <primitive object={mats.brass} attach="material" />
+          </mesh>
+        </InteractiveProp>
+
+        {/* BURNER RINGS */}
         <mesh position={[-0.43, 0.935, 0.1]} rotation={[-Math.PI / 2, 0, 0]}>
           <torusGeometry args={[0.24, 0.018, 8, 24]} />
           <meshStandardMaterial
@@ -837,7 +1141,6 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
           />
         </mesh>
 
-        {/* RIGHT BURNER RING (Stockpot) */}
         <mesh position={[0.47, 0.935, 0.0]} rotation={[-Math.PI / 2, 0, 0]}>
           <torusGeometry args={[0.22, 0.018, 8, 24]} />
           <meshStandardMaterial
@@ -847,20 +1150,31 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
           />
         </mesh>
 
-        {/* ---- CAST-IRON COPPER SKILLET (world x = 0.52, z = -0.04) ---- */}
-        <group position={[-0.43, 0.95, 0.1]}>
+        {/* ---- CLICKABLE CAST-IRON COPPER SKILLET ---- */}
+        <InteractiveProp
+          label={
+            station !== 'stove'
+              ? 'Click Skillet to cook at the Stove'
+              : basketCount > 0
+                ? 'Click Skillet to drop active prepped item in'
+                : pan.items.length > 0
+                  ? 'Click Skillet to stir with wooden spoon'
+                  : 'Copper Skillet — grab ingredients first'
+          }
+          position={[-0.43, 0.95, 0.1]}
+          hoverScale={1.04}
+          onHoverHint={onHoverHint}
+          onActivate={onClickSkillet}
+        >
           <ContactShadowDisk radius={0.39} opacity={0.35} position={[0, 0.002, 0]} />
-          {/* Copper outer base */}
           <mesh position={[0, 0.02, 0]} castShadow receiveShadow>
             <cylinderGeometry args={[0.37, 0.34, 0.04, 24]} />
             <primitive object={mats.copper} attach="material" />
           </mesh>
-          {/* Cast-iron rim & pan wall */}
           <mesh position={[0, 0.075, 0]} castShadow receiveShadow>
             <cylinderGeometry args={[0.4, 0.37, 0.095, 24, 1, true]} />
             <primitive object={mats.castIron} attach="material" />
           </mesh>
-          {/* Inner cooking surface (darkens/chars if hasBurntBits!) */}
           <mesh position={[0, 0.042, 0]} receiveShadow>
             <cylinderGeometry args={[0.365, 0.365, 0.01, 24]} />
             <meshStandardMaterial
@@ -868,12 +1182,10 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
               roughness={pan.hasBurntBits ? 0.98 : 0.42}
             />
           </mesh>
-          {/* Skillet Wooden Handle (angled gently left so it stays clear of camera) */}
           <mesh position={[-0.26, 0.1, 0.48]} rotation={[0.16, -0.5, 0]} castShadow>
             <cylinderGeometry args={[0.026, 0.032, 0.4, 10]} />
             <primitive object={mats.woodHandle} attach="material" />
           </mesh>
-          {/* Ingredients cooking inside the skillet (fats/liquids flat underneath, solids on top!) */}
           {pan.items.map((item, idx) => {
             const isBase =
               item.defId === 'butter' ||
@@ -889,22 +1201,33 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
               />
             );
           })}
-        </group>
+        </InteractiveProp>
 
-        {/* ---- SAGE-MINT ENAMELED STOCKPOT (world x = 1.42, z = -0.14) ---- */}
-        <group position={[0.47, 0.95, 0.0]}>
+        {/* ---- CLICKABLE SAGE-MINT STOCKPOT ---- */}
+        <InteractiveProp
+          label={
+            station !== 'stove'
+              ? 'Click Stockpot to cook at the Stove'
+              : basketCount > 0
+                ? 'Click Stockpot to drop active prepped item in'
+                : pot.items.length > 0
+                  ? 'Click Stockpot to stir'
+                  : 'Sage Stockpot — great for pasta & stock'
+          }
+          position={[0.47, 0.95, 0.0]}
+          hoverScale={1.04}
+          onHoverHint={onHoverHint}
+          onActivate={onClickStockpot}
+        >
           <ContactShadowDisk radius={0.34} opacity={0.35} position={[0, 0.002, 0]} />
-          {/* Pot Body */}
           <mesh position={[0, 0.15, 0]} castShadow receiveShadow>
             <cylinderGeometry args={[0.31, 0.29, 0.3, 22, 1, true]} />
             <primitive object={mats.sageEnamel} attach="material" />
           </mesh>
-          {/* Pot Base */}
           <mesh position={[0, 0.015, 0]} receiveShadow>
             <cylinderGeometry args={[0.29, 0.29, 0.03, 22]} />
             <primitive object={mats.sageEnamel} attach="material" />
           </mesh>
-          {/* Brass Rim & Side Loop Handles */}
           <mesh position={[0, 0.3, 0]} rotation={[Math.PI / 2, 0, 0]}>
             <torusGeometry args={[0.31, 0.014, 8, 24]} />
             <primitive object={mats.brass} attach="material" />
@@ -915,7 +1238,6 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
               <primitive object={mats.brass} attach="material" />
             </mesh>
           ))}
-          {/* Ingredients simmering inside the stockpot */}
           {pot.items.map((item, idx) => (
             <FoodMesh3D
               key={item.id}
@@ -925,11 +1247,22 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
               inVessel
             />
           ))}
-        </group>
+        </InteractiveProp>
 
-        {/* ---- BUILT-IN OVEN WINDOW & TERRACOTTA BAKING DISH ---- */}
-        <group position={[0, 0.42, 0.58]}>
-          {/* Dark Oven Interior Cavity */}
+        {/* ---- CLICKABLE OVEN WINDOW & TERRACOTTA BAKING DISH ---- */}
+        <InteractiveProp
+          label={
+            station !== 'oven'
+              ? 'Click Oven to inspect & bake'
+              : basketCount > 0
+                ? 'Click Oven dish to add active prepped item'
+                : 'Click Oven to cycle temperature (300–450°F)'
+          }
+          position={[0, 0.42, 0.58]}
+          hoverScale={1.02}
+          onHoverHint={onHoverHint}
+          onActivate={onClickOven}
+        >
           <mesh position={[0, 0, -0.32]}>
             <boxGeometry args={[1.18, 0.56, 0.62]} />
             <meshStandardMaterial
@@ -939,7 +1272,6 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
               side={THREE.BackSide}
             />
           </mesh>
-          {/* Interior warm oven bulb */}
           {oven.ovenTemp > 0 && (
             <pointLight
               position={[0, 0.16, -0.24]}
@@ -948,12 +1280,10 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
               distance={2.2}
             />
           )}
-          {/* Wire Baking Rack */}
           <mesh position={[0, -0.1, -0.28]}>
             <boxGeometry args={[1.12, 0.016, 0.5]} />
             <primitive object={mats.steelBlade} attach="material" />
           </mesh>
-          {/* Terracotta Ceramic Baking Dish inside Oven */}
           <group position={[0, -0.07, -0.26]}>
             <RoundedBlock
               width={0.68}
@@ -974,20 +1304,18 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
               />
             ))}
           </group>
-          {/* Glass Door Window */}
           <mesh position={[0, 0, 0.015]}>
             <planeGeometry args={[1.1, 0.48]} />
             <primitive object={mats.glass} attach="material" />
           </mesh>
-          {/* Brass Oven Door Handle */}
           <mesh position={[0, 0.29, 0.07]} rotation={[0, 0, Math.PI / 2]} castShadow>
             <cylinderGeometry args={[0.018, 0.018, 0.88, 10]} />
             <primitive object={mats.brass} attach="material" />
           </mesh>
-        </group>
+        </InteractiveProp>
       </group>
 
-      {/* Animated Wooden Spoon & Hand Stirring the Skillet */}
+      {/* Animated Wooden Spoon */}
       <group ref={spoonGroupRef} visible={false}>
         <mesh position={[0, 0.12, 0]} castShadow>
           <cylinderGeometry args={[0.018, 0.022, 0.42, 8]} />
@@ -1003,25 +1331,31 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
         </mesh>
       </group>
 
-      {/* ==================== STATION 5: PLATING COUNTER (x = 2.85) ==================== */}
-      <group position={[2.85, 0.9, 0.02]}>
+      {/* ==================== STATION 5: CLICKABLE PLATING COUNTER (x = 2.85) ==================== */}
+      <InteractiveProp
+        label={
+          pan.items.length + pot.items.length + oven.items.length > 0
+            ? 'Click Dinner Plate to plate cooked food!'
+            : 'Click to view Plating & Chef Critique'
+        }
+        position={[2.85, 0.9, 0.02]}
+        hoverScale={1.04}
+        onHoverHint={onHoverHint}
+        onActivate={onClickPlate}
+      >
         <ContactShadowDisk radius={0.48} opacity={0.28} position={[0, 0.005, 0]} />
-        {/* Woven wooden charger mat */}
         <mesh position={[0, 0.01, 0]} receiveShadow>
           <cylinderGeometry args={[0.46, 0.47, 0.018, 28]} />
           <meshStandardMaterial color="#d2a472" roughness={0.82} />
         </mesh>
-        {/* Hand-thrown Cream Stoneware Dinner Plate */}
         <mesh position={[0, 0.032, 0]} castShadow receiveShadow>
           <cylinderGeometry args={[0.38, 0.28, 0.036, 28]} />
           <primitive object={mats.creamCeramic} attach="material" />
         </mesh>
-        {/* Terracotta Painted Rim Accent */}
         <mesh position={[0, 0.052, 0]} rotation={[Math.PI / 2, 0, 0]}>
           <torusGeometry args={[0.375, 0.008, 8, 28]} />
           <primitive object={mats.terracotta} attach="material" />
         </mesh>
-        {/* Plated 3D Ingredients nicely composed on the plate! */}
         {platedItems.map((item, idx) => {
           const isBase =
             item.defId === 'butter' ||
@@ -1053,7 +1387,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
             />
           );
         })}
-      </group>
+      </InteractiveProp>
     </>
   );
 };
@@ -1063,7 +1397,7 @@ export const KitchenScene3D: React.FC<KitchenScene3DProps> = (props) => {
     <Canvas
       shadows
       dpr={[1, 3]}
-      camera={{ position: [-0.95, 1.78, 1.05], fov: 46, near: 0.08, far: 120 }}
+      camera={{ position: [-0.15, 2.15, 3.65], fov: 46, near: 0.08, far: 120 }}
       gl={{
         antialias: true,
         preserveDrawingBuffer: true,
