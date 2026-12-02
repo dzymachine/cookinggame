@@ -1,0 +1,2 @@
+FAIL  inv:score-in-range. score out of [0, 100] integer range: 110. Steps: add-onion, set-heat(low), cook-step, plate-dish
+summary: 1 failed, exhaustive over 176 states, 226 transitions

@@ -1,0 +1,2 @@
+FAIL  post:time-multiplier-rule. expected (1,1,5,5) for (60,179,180,360), got (5,5,5,5). Steps: getBaselineTimeMultiplier
+summary: 1 failed, exhaustive over 176 states, 228 transitions

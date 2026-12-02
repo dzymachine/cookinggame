@@ -1,0 +1,2 @@
+FAIL  post:replace-clears-pan. replace-pan transition never cleared burnt bits. Steps: init
+summary: 1 failed, exhaustive over 1 states, 0 transitions
