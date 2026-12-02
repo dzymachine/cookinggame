@@ -27,7 +27,17 @@ export class ParticleSystem {
   object3D: THREE.Object3D;
   activeCount: number;
   constructor(config?: Record<string, unknown>);
-  emit(count?: number, origin?: THREE.Vector3 | number[]): void;
+  emit(count?: number, options?: {
+    position?: THREE.Vector3 | number[];
+    direction?: THREE.Vector3 | number[];
+    spread?: number;
+    speed?: number | number[];
+    size?: number | number[];
+    lifetime?: number | number[];
+    colorStart?: string | string[];
+    colorEnd?: string | string[];
+    scale?: number;
+  }): number;
   update(dt: number, camera?: THREE.Camera): void;
   clear(): void;
   dispose(): void;

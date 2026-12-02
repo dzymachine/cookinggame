@@ -132,6 +132,7 @@ export const App: React.FC = () => {
   const [viewingRecipe, setViewingRecipe] = useState<SavedRecipe | null>(null);
 
   // 3D animation pulses & VFX
+  const [beforeCut, setBeforeCut] = useState<KitchenItem | null>(null);
   const [chopPulse, setChopPulse] = useState(0);
   const [stirPulse, setStirPulse] = useState(0);
   const [feelPulse, setFeelPulse] = useState(0);
@@ -332,8 +333,8 @@ export const App: React.FC = () => {
         defId: target.defId,
         cutStyle: cut,
       });
+      setBeforeCut(target);
       setChopPulse((p) => p + 1);
-      kitchenAudio.playChop();
     },
     [basket, recordLog]
   );
@@ -573,21 +574,6 @@ export const App: React.FC = () => {
       showToast('Skillet is empty — grab ingredients in the Pantry first!');
     }
   }, [screen, station, activePrepItem, pan.items.length, handleSendToVessel, handleStir, showToast]);
-
-  const handleClick3DStockpot = useCallback(() => {
-    if (screen !== 'creative') return;
-    if (station !== 'stove') {
-      setStation('stove');
-      return;
-    }
-    if (activePrepItem) {
-      handleSendToVessel(activePrepItem.id, 'pot');
-    } else if (pot.items.length > 0) {
-      handleStir('pot');
-    } else {
-      showToast('Stockpot is empty — grab pasta or veggies in the Pantry!');
-    }
-  }, [screen, station, activePrepItem, pot.items.length, handleSendToVessel, handleStir, showToast]);
 
   const handleClick3DOven = useCallback(() => {
     if (screen !== 'creative') return;
@@ -838,11 +824,14 @@ export const App: React.FC = () => {
           station={screen === 'recipe_book' ? 'recipe_book' : station}
           mood={mood}
           activePrepItem={activePrepItem}
-          basketCount={basket.length}
+          basket={basket}
+          onSelectPrep={setActivePrepId}
           pan={pan}
-          pot={pot}
+
           oven={oven}
           platedItems={platedItems}
+          beforeCut={beforeCut}
+          onBladeContact={() => kitchenAudio.playChop()}
           chopPulse={chopPulse}
           stirPulse={stirPulse}
           pourActiveColor={pourActiveColor}
@@ -860,7 +849,6 @@ export const App: React.FC = () => {
           onClickPantryItem={screen === 'creative' ? handleAddDiscrete : undefined}
           onClickCuttingBoard={handleClick3DCuttingBoard}
           onClickSkillet={handleClick3DSkillet}
-          onClickStockpot={handleClick3DStockpot}
           onClickBurnerKnob={handleClick3DBurnerKnob}
           onClickOven={handleClick3DOven}
           onClickPlate={handleClick3DPlate}
@@ -945,9 +933,9 @@ export const App: React.FC = () => {
               >
                 <Flame size={14} />
                 Stove
-                {pan.items.length + pot.items.length > 0 && (
+                {pan.items.length > 0 && (
                   <span className="nav-count">
-                    {pan.items.length + pot.items.length}
+                    {pan.items.length}
                   </span>
                 )}
               </button>
@@ -1071,12 +1059,11 @@ export const App: React.FC = () => {
                 <span>
                   <Thermometer size={11} /> Skillet {Math.round(pan.temperatureC)}°C
                 </span>
-                <span>Pot {Math.round(pot.temperatureC)}°C</span>
                 <span>Clock {formatSimTime(simSecDisplay)}</span>
               </div>
               <div>
                 {station === 'stove'
-                  ? getTasteNote(pan.items.length > 0 ? pan : pot)
+                  ? getTasteNote(pan)
                   : station === 'oven'
                     ? getTasteNote(oven)
                     : 'Tip: Click 3D ingredients, knobs, pans, or the cutting board directly in the kitchen!'}
@@ -1113,7 +1100,7 @@ export const App: React.FC = () => {
                 <CookingPanel
                   mode={station}
                   pan={pan}
-                  pot={pot}
+
                   oven={oven}
                   basket={basket}
                   chefHudEnabled={chefHud}

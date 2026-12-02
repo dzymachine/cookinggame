@@ -5,7 +5,6 @@ import {
   Utensils,
   Thermometer,
   AlertTriangle,
-  Soup,
   UtensilsCrossed,
 } from 'lucide-react';
 import { INGREDIENTS } from '../sim/ingredients';
@@ -29,7 +28,6 @@ import { HoldPourButton } from './HoldPourButton';
 interface CookingPanelProps {
   mode: 'stove' | 'oven';
   pan: VesselState;
-  pot: VesselState;
   oven: VesselState;
   basket: KitchenItem[];
   chefHudEnabled: boolean;
@@ -49,7 +47,6 @@ const POURABLES = ['olive_oil', 'chicken_stock', 'lemon', 'kosher_salt', 'black_
 export const CookingPanel: React.FC<CookingPanelProps> = ({
   mode,
   pan,
-  pot,
   oven,
   basket,
   chefHudEnabled,
@@ -63,16 +60,15 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({
   onReplaceVessel,
   onPlateFromVessel,
 }) => {
-  const [activeStoveVessel, setActiveStoveVessel] = useState<'pan' | 'pot'>('pan');
   const [tasteMsg, setTasteMsg] = useState<string | null>(null);
 
   const vessel: VesselState =
-    mode === 'oven' ? oven : activeStoveVessel === 'pan' ? pan : pot;
+    mode === 'oven' ? oven : pan;
 
   const vesselType: VesselType =
-    mode === 'oven' ? 'baking_dish' : activeStoveVessel;
+    mode === 'oven' ? 'baking_dish' : 'pan';
   const pourTarget: 'pan' | 'pot' | 'oven' =
-    mode === 'oven' ? 'oven' : activeStoveVessel;
+    mode === 'oven' ? 'oven' : 'pan';
 
   const tasteNote = getTasteNote(vessel);
 
@@ -92,32 +88,7 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({
       </div>
 
       {mode === 'stove' && (
-        <div className="vessel-tabs">
-          <button
-            type="button"
-            className={`vessel-tab ${activeStoveVessel === 'pan' ? 'active' : ''}`}
-            onClick={() => {
-              setActiveStoveVessel('pan');
-              setTasteMsg(null);
-            }}
-            id="tab-skillet"
-          >
-            <Flame size={14} />
-            Copper Skillet ({pan.items.length})
-          </button>
-          <button
-            type="button"
-            className={`vessel-tab ${activeStoveVessel === 'pot' ? 'active' : ''}`}
-            onClick={() => {
-              setActiveStoveVessel('pot');
-              setTasteMsg(null);
-            }}
-            id="tab-stockpot"
-          >
-            <Soup size={14} />
-            Sage Stockpot ({pot.items.length})
-          </button>
-        </div>
+        <div className="section-label"><Flame size={14} /> Copper Skillet ({pan.items.length})</div>
       )}
 
       {/* Heat / Oven Dial */}
@@ -141,7 +112,7 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({
                 key={lvl}
                 type="button"
                 className={`dial-btn heat-${lvl} ${vessel.heatLevel === lvl ? 'active' : ''}`}
-                onClick={() => onSetHeat(activeStoveVessel, lvl)}
+                onClick={() => onSetHeat('pan', lvl)}
                 id={`heat-${lvl}`}
               >
                 {HEAT_LABELS[lvl]}
@@ -272,7 +243,7 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({
           <button
             type="button"
             className="secondary-btn"
-            onClick={() => onStir(activeStoveVessel)}
+            onClick={() => onStir('pan')}
             disabled={vessel.items.length === 0}
             id="stir-btn"
           >
@@ -298,7 +269,7 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({
           id="replace-pan-btn"
         >
           <RefreshCw size={14} />
-          Replace {mode === 'oven' ? 'Dish' : activeStoveVessel === 'pan' ? 'Pan' : 'Pot'}
+          Replace {mode === 'oven' ? 'Dish' : 'Pan'}
         </button>
         <button
           type="button"

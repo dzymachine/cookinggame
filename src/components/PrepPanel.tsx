@@ -1,5 +1,5 @@
 import React from 'react';
-import { Utensils, Flame, Soup, Box, Trash2 } from 'lucide-react';
+import { Utensils, Flame, Box, Trash2 } from 'lucide-react';
 import { INGREDIENTS } from '../sim/ingredients';
 import { CutStyle, KitchenItem, VesselType } from '../sim/types';
 
@@ -43,7 +43,7 @@ export const PrepPanel: React.FC<PrepPanelProps> = ({
         <div>
           <h2 className="panel-title">Prep &amp; Cutting Board</h2>
           <p className="panel-subtitle">
-            Pick an ingredient from your basket, choose a cut style, and drop it into a pan, pot, or baking dish.
+            Pick an ingredient beside the board or from your basket, then choose a cut.
           </p>
         </div>
       </div>
@@ -141,15 +141,6 @@ export const PrepPanel: React.FC<PrepPanelProps> = ({
                 >
                   <Flame size={14} />
                   Skillet
-                </button>
-                <button
-                  type="button"
-                  className="secondary-btn"
-                  onClick={() => onSendToVessel(activeItem.id, 'pot')}
-                  id="send-to-pot-btn"
-                >
-                  <Soup size={14} />
-                  Stockpot
                 </button>
                 <button
                   type="button"

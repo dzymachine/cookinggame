@@ -1,0 +1,188 @@
+import React, { Suspense, useEffect, useMemo } from 'react';
+import * as THREE from 'three';
+import { useGLTF } from '@react-three/drei';
+
+export const POLY_HAVEN_MODELS = {
+  yellow_onion: '/models/yellow_onion/yellow_onion.gltf',
+  lemon: '/models/lemon/lemon.gltf',
+  wooden_cutting_board: '/models/wooden_cutting_board/wooden_cutting_board.gltf',
+  wooden_spoon: '/models/wooden_spoon/wooden_spoon.gltf',
+  pot_enamel_01: '/models/pot_enamel_01/pot_enamel_01.gltf',
+} as const;
+
+export type PolyHavenModelKey = keyof typeof POLY_HAVEN_MODELS;
+
+// Preload all local CC0 Poly Haven photogrammetry models
+Object.values(POLY_HAVEN_MODELS).forEach((url) => {
+  useGLTF.preload(url);
+});
+
+interface ModelErrorBoundaryProps {
+  fallback: React.ReactNode;
+  children: React.ReactNode;
+}
+
+interface ModelErrorBoundaryState {
+  hasError: boolean;
+}
+
+class ModelErrorBoundary extends React.Component<
+  ModelErrorBoundaryProps,
+  ModelErrorBoundaryState
+> {
+  constructor(props: ModelErrorBoundaryProps) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError(): ModelErrorBoundaryState {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return this.props.fallback;
+    }
+    return this.props.children;
+  }
+}
+
+interface NormalizedGltfProps {
+  model: PolyHavenModelKey;
+  targetHeight?: number;
+  fitBox?: [number, number, number];
+  position?: [number, number, number];
+  rotation?: [number, number, number];
+  tintColor?: string;
+  tintStrength?: number;
+  roughnessOverride?: number;
+  castShadow?: boolean;
+  receiveShadow?: boolean;
+}
+
+const NormalizedGltfInner: React.FC<NormalizedGltfProps> = ({
+  model,
+  targetHeight,
+  fitBox,
+  position = [0, 0, 0],
+  rotation = [0, 0, 0],
+  tintColor,
+  tintStrength = 0,
+  roughnessOverride,
+  castShadow = true,
+  receiveShadow = true,
+}) => {
+  const { scene } = useGLTF(POLY_HAVEN_MODELS[model]);
+
+  // Clone scene & materials once per mount so per-item cook tints never mutate shared cache
+  const { cloned, offset, scaleVec, clonedMaterials } = useMemo(() => {
+    const clone = scene.clone(true);
+    const mats: THREE.MeshStandardMaterial[] = [];
+
+    clone.traverse((node) => {
+      if ((node as THREE.Mesh).isMesh) {
+        const mesh = node as THREE.Mesh;
+        mesh.castShadow = castShadow;
+        mesh.receiveShadow = receiveShadow;
+        if (Array.isArray(mesh.material)) {
+          mesh.material = mesh.material.map((m) => {
+            const c = m.clone();
+            if ((c as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+              mats.push(c as THREE.MeshStandardMaterial);
+            }
+            return c;
+          });
+        } else if (mesh.material) {
+          const c = mesh.material.clone();
+          if ((c as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+            mats.push(c as THREE.MeshStandardMaterial);
+          }
+          mesh.material = c;
+        }
+      }
+    });
+
+    const box = new THREE.Box3().setFromObject(clone);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+
+    const sx = fitBox
+      ? fitBox[0] / Math.max(0.001, size.x)
+      : targetHeight
+        ? targetHeight / Math.max(0.001, size.y)
+        : 1;
+    const sy = fitBox
+      ? fitBox[1] / Math.max(0.001, size.y)
+      : targetHeight
+        ? targetHeight / Math.max(0.001, size.y)
+        : 1;
+    const sz = fitBox
+      ? fitBox[2] / Math.max(0.001, size.z)
+      : targetHeight
+        ? targetHeight / Math.max(0.001, size.y)
+        : 1;
+
+    // Ground minY to 0 and center X/Z in local space
+    const localOffset: [number, number, number] = [
+      -center.x * sx,
+      -box.min.y * sy,
+      -center.z * sz,
+    ];
+
+    return {
+      cloned: clone,
+      offset: localOffset,
+      scaleVec: [sx, sy, sz] as [number, number, number],
+      clonedMaterials: mats,
+    };
+  }, [scene, targetHeight, fitBox?.[0], fitBox?.[1], fitBox?.[2], castShadow, receiveShadow]);
+
+  // Apply dynamic cook-stage color/roughness tint without reallocating geometry
+  useEffect(() => {
+    const white = new THREE.Color('#ffffff');
+    const target = tintColor ? new THREE.Color(tintColor) : white;
+    const mixed = white.clone().lerp(target, Math.max(0, Math.min(1, tintStrength)));
+
+    for (const mat of clonedMaterials) {
+      mat.color.copy(mixed);
+      if (typeof roughnessOverride === 'number') {
+        mat.roughness = roughnessOverride;
+      }
+      mat.needsUpdate = true;
+    }
+  }, [clonedMaterials, tintColor, tintStrength, roughnessOverride]);
+
+  // Dispose cloned materials cleanly on unmount
+  useEffect(() => {
+    return () => {
+      for (const mat of clonedMaterials) {
+        mat.dispose();
+      }
+    };
+  }, [clonedMaterials]);
+
+  return (
+    <group position={position} rotation={rotation}>
+      <primitive object={cloned} position={offset} scale={scaleVec} />
+    </group>
+  );
+};
+
+export interface RealisticModelProps extends NormalizedGltfProps {
+  fallback?: React.ReactNode;
+}
+
+export const RealisticModel: React.FC<RealisticModelProps> = ({
+  fallback = null,
+  ...props
+}) => {
+  return (
+    <ModelErrorBoundary fallback={fallback}>
+      <Suspense fallback={fallback}>
+        <NormalizedGltfInner {...props} />
+      </Suspense>
+    </ModelErrorBoundary>
+  );
+};
