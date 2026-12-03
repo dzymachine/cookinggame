@@ -11,6 +11,10 @@ export const POLY_HAVEN_MODELS = {
   electric_stove: '/models/electric_stove/electric_stove.gltf',
   brass_pan_01: '/models/brass_pan_01/brass_pan_01.gltf',
   potted_plant_04: '/models/potted_plant_04/potted_plant_04.gltf',
+  wine_bottles_01: '/models/wine_bottles_01/wine_bottles_01.gltf',
+  jug_01: '/models/jug_01/jug_01.gltf',
+  ceramic_pot: '/models/ceramic_pot/ceramic_pot.gltf',
+  wooden_bowl_01: '/models/wooden_bowl_01/wooden_bowl_01.gltf',
 } as const;
 
 export type PolyHavenModelKey = keyof typeof POLY_HAVEN_MODELS;
@@ -57,6 +61,8 @@ interface NormalizedGltfProps {
   uniformScale?: number;
   preservePivot?: boolean;
   hideNodes?: string[];
+  onlyNodes?: string[];
+  hideMaterials?: string[];
   position?: [number, number, number];
   rotation?: [number, number, number];
   tintColor?: string;
@@ -73,6 +79,8 @@ const NormalizedGltfInner: React.FC<NormalizedGltfProps> = ({
   uniformScale,
   preservePivot = false,
   hideNodes,
+  onlyNodes,
+  hideMaterials,
   position = [0, 0, 0],
   rotation = [0, 0, 0],
   tintColor,
@@ -83,20 +91,43 @@ const NormalizedGltfInner: React.FC<NormalizedGltfProps> = ({
 }) => {
   const { scene } = useGLTF(POLY_HAVEN_MODELS[model]);
   const hideKey = hideNodes?.join(',') ?? '';
+  const onlyKey = onlyNodes?.join(',') ?? '';
+  const hideMatKey = hideMaterials?.join(',') ?? '';
 
   // Clone scene & materials once per mount so per-item cook tints never mutate shared cache
   const { cloned, offset, scaleVec, clonedMaterials } = useMemo(() => {
     const clone = scene.clone(true);
     const mats: THREE.MeshStandardMaterial[] = [];
     const hideSet = new Set(hideKey ? hideKey.split(',') : []);
+    const onlySet = new Set(onlyKey ? onlyKey.split(',') : []);
+    const hideMatSet = new Set(hideMatKey ? hideMatKey.split(',') : []);
 
+    // If onlyNodes is specified, remove sibling top-level nodes before measuring Box3
+    if (onlySet.size > 0) {
+      const toRemove: THREE.Object3D[] = [];
+      for (const child of clone.children) {
+        if (!onlySet.has(child.name)) {
+          toRemove.push(child);
+        }
+      }
+      for (const rem of toRemove) {
+        rem.removeFromParent();
+      }
+    }
+
+    const hiddenNodes: THREE.Object3D[] = [];
     clone.traverse((node) => {
       if (hideSet.has(node.name)) {
-        node.visible = false;
+        hiddenNodes.push(node);
         return;
       }
       if ((node as THREE.Mesh).isMesh) {
         const mesh = node as THREE.Mesh;
+        const matName = !Array.isArray(mesh.material) ? mesh.material?.name : '';
+        if (matName && hideMatSet.has(matName)) {
+          hiddenNodes.push(mesh);
+          return;
+        }
         mesh.castShadow = castShadow;
         mesh.receiveShadow = receiveShadow;
         if (Array.isArray(mesh.material)) {
@@ -116,7 +147,11 @@ const NormalizedGltfInner: React.FC<NormalizedGltfProps> = ({
         }
       }
     });
+    for (const h of hiddenNodes) {
+      h.removeFromParent();
+    }
 
+    clone.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(clone);
     const size = new THREE.Vector3();
     const center = new THREE.Vector3();
@@ -164,6 +199,8 @@ const NormalizedGltfInner: React.FC<NormalizedGltfProps> = ({
     uniformScale,
     preservePivot,
     hideKey,
+    onlyKey,
+    hideMatKey,
     fitBox?.[0],
     fitBox?.[1],
     fitBox?.[2],

@@ -11,6 +11,10 @@ All realistic photogrammetry 3D models (`public/models/`) and PBR kitchen surfac
 - `electric_stove` — https://polyhaven.com/a/electric_stove
 - `brass_pan_01` — https://polyhaven.com/a/brass_pan_01
 - `potted_plant_04` — https://polyhaven.com/a/potted_plant_04
+- `wine_bottles_01` (Alsace olive-oil glass bottle) — https://polyhaven.com/a/wine_bottles_01
+- `jug_01` (ceramic chicken stock pitcher) — https://polyhaven.com/a/jug_01
+- `ceramic_pot` (stoneware kosher salt crock) — https://polyhaven.com/a/ceramic_pot
+- `wooden_bowl_01` (carved wood egg & lemon bowls) — https://polyhaven.com/a/wooden_bowl_01
 
 ## Poly Haven PBR Textures (CC0 1.0)
 - `kitchen_wood` (butcher-block countertop) — https://polyhaven.com/a/kitchen_wood

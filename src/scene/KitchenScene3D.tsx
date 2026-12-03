@@ -1012,24 +1012,36 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
 
         <InteractiveProp
           label="Olive Oil (pour directly at Stove or Plate)"
-          position={[0.62, 0.01, 0.04]}
+          position={[0.62, 0.002, 0.04]}
           onHoverHint={onHoverHint}
           onActivate={() => onClickPantryItem?.('olive_oil')}
         >
-          <mesh position={[0, 0.14, 0]} castShadow>
-            <cylinderGeometry args={[0.055, 0.075, 0.26, 12]} />
-            <meshPhysicalMaterial color="#6d8f3a" roughness={0.14} clearcoat={0.9} transparent opacity={0.88} />
-          </mesh>
-          <mesh position={[0, 0.31, 0]} castShadow>
-            <cylinderGeometry args={[0.02, 0.036, 0.11, 10]} />
-            <meshPhysicalMaterial color="#6d8f3a" roughness={0.14} clearcoat={0.9} />
-          </mesh>
+          <RealisticModel
+            model="wine_bottles_01"
+            onlyNodes={['wine_bottles_01_alsace']}
+            hideMaterials={['wine_bottles_01_clearwater']}
+            targetHeight={0.37}
+            tintColor="#a8be3e"
+            tintStrength={0.28}
+            fallback={
+              <>
+                <mesh position={[0, 0.14, 0]} castShadow>
+                  <cylinderGeometry args={[0.055, 0.075, 0.26, 12]} />
+                  <meshPhysicalMaterial color="#6d8f3a" roughness={0.14} clearcoat={0.9} transparent opacity={0.88} />
+                </mesh>
+                <mesh position={[0, 0.31, 0]} castShadow>
+                  <cylinderGeometry args={[0.02, 0.036, 0.11, 10]} />
+                  <meshPhysicalMaterial color="#6d8f3a" roughness={0.14} clearcoat={0.9} />
+                </mesh>
+              </>
+            }
+          />
         </InteractiveProp>
 
-        {/* MIDDLE SHELF: Pasta Jar, Chicken Stock, Salt Cellar, Pepper Mill */}
+        {/* MIDDLE SHELF: Pasta Jar, Chicken Stock Pitcher, Kosher Salt Crock, Pepper Mill */}
         <InteractiveProp
           label="Click to grab Artisan Pasta (+1 cup)"
-          position={[-0.44, 0.45, -0.14]}
+          position={[-0.48, 0.45, -0.14]}
           onHoverHint={onHoverHint}
           onActivate={() => onClickPantryItem?.('pasta')}
         >
@@ -1045,31 +1057,45 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
 
         <InteractiveProp
           label="Chicken Stock (pour directly at Stove)"
-          position={[-0.12, 0.45, -0.14]}
+          position={[-0.14, 0.45, -0.14]}
           onHoverHint={onHoverHint}
           onActivate={() => onClickPantryItem?.('chicken_stock')}
         >
-          <mesh position={[0, 0.12, 0]} castShadow>
-            <cylinderGeometry args={[0.078, 0.082, 0.24, 12]} />
-            <meshPhysicalMaterial color="#e6a947" roughness={0.2} clearcoat={0.75} />
-          </mesh>
+          <RealisticModel
+            model="jug_01"
+            targetHeight={0.25}
+            rotation={[0, -0.4, 0]}
+            fallback={
+              <mesh position={[0, 0.12, 0]} castShadow>
+                <cylinderGeometry args={[0.078, 0.082, 0.24, 12]} />
+                <meshPhysicalMaterial color="#e6a947" roughness={0.2} clearcoat={0.75} />
+              </mesh>
+            }
+          />
         </InteractiveProp>
 
         <InteractiveProp
           label="Kosher Salt (hold-sprinkle at Stove or Plate)"
-          position={[0.2, 0.45, -0.14]}
+          position={[0.21, 0.45, -0.14]}
           onHoverHint={onHoverHint}
           onActivate={() => onClickPantryItem?.('kosher_salt')}
         >
-          <mesh position={[0, 0.08, 0]} castShadow>
-            <cylinderGeometry args={[0.068, 0.078, 0.16, 12]} />
-            <primitive object={mats.creamCeramic} attach="material" />
-          </mesh>
+          <RealisticModel
+            model="ceramic_pot"
+            targetHeight={0.145}
+            rotation={[0, 0.2, 0]}
+            fallback={
+              <mesh position={[0, 0.08, 0]} castShadow>
+                <cylinderGeometry args={[0.068, 0.078, 0.16, 12]} />
+                <primitive object={mats.creamCeramic} attach="material" />
+              </mesh>
+            }
+          />
         </InteractiveProp>
 
         <InteractiveProp
           label="Black Pepper (hold-sprinkle at Stove or Plate)"
-          position={[0.45, 0.45, -0.14]}
+          position={[0.5, 0.45, -0.14]}
           onHoverHint={onHoverHint}
           onActivate={() => onClickPantryItem?.('black_pepper')}
         >
@@ -1083,44 +1109,62 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
           </mesh>
         </InteractiveProp>
 
-        {/* TOP SHELF: Farm Egg Bowl & Fresh Lemons */}
+        {/* TOP SHELF: Carved Wood Farm Egg Bowl & Fresh Lemon Bowl */}
         <InteractiveProp
           label="Click to grab Farm Egg (+1)"
-          position={[-0.26, 0.91, -0.14]}
+          position={[-0.28, 0.91, -0.14]}
           onHoverHint={onHoverHint}
           onActivate={() => onClickPantryItem?.('egg')}
         >
-          <mesh position={[0, 0.06, 0]} castShadow>
-            <cylinderGeometry args={[0.14, 0.09, 0.12, 14]} />
-            <primitive object={mats.creamCeramic} attach="material" />
+          <RealisticModel
+            model="wooden_bowl_01"
+            targetHeight={0.095}
+            rotation={[0, 0.35, 0]}
+            fallback={
+              <mesh position={[0, 0.06, 0]} castShadow>
+                <cylinderGeometry args={[0.14, 0.09, 0.12, 14]} />
+                <primitive object={mats.creamCeramic} attach="material" />
+              </mesh>
+            }
+          />
+          <mesh position={[-0.045, 0.078, -0.015]} rotation={[0.15, 0.3, -0.2]} scale={[1, 1.25, 1]} castShadow>
+            <dodecahedronGeometry args={[0.046, 1]} />
+            <meshPhysicalMaterial color="#f6e7d4" roughness={0.42} />
           </mesh>
-          <mesh position={[-0.04, 0.12, 0]} scale={[1, 1.25, 1]} castShadow>
-            <dodecahedronGeometry args={[0.052, 1]} />
-            <meshPhysicalMaterial color="#f6e7d4" roughness={0.45} />
+          <mesh position={[0.042, 0.078, 0.01]} rotation={[-0.12, -0.4, 0.24]} scale={[1, 1.25, 1]} castShadow>
+            <dodecahedronGeometry args={[0.046, 1]} />
+            <meshPhysicalMaterial color="#f0d9be" roughness={0.44} />
           </mesh>
-          <mesh position={[0.04, 0.12, 0.02]} scale={[1, 1.25, 1]} castShadow>
-            <dodecahedronGeometry args={[0.052, 1]} />
-            <meshPhysicalMaterial color="#f6e7d4" roughness={0.45} />
+          <mesh position={[0.0, 0.082, 0.048]} rotation={[0.25, 0.2, 0.1]} scale={[1, 1.25, 1]} castShadow>
+            <dodecahedronGeometry args={[0.045, 1]} />
+            <meshPhysicalMaterial color="#f8ecdd" roughness={0.4} />
           </mesh>
         </InteractiveProp>
 
         <InteractiveProp
           label="Fresh Lemon Juice (pour at Stove or Plate)"
-          position={[0.24, 0.91, -0.14]}
+          position={[0.26, 0.91, -0.14]}
           onHoverHint={onHoverHint}
           onActivate={() => onClickPantryItem?.('lemon')}
         >
-          <mesh position={[0, 0.06, 0]} castShadow>
-            <cylinderGeometry args={[0.13, 0.085, 0.11, 14]} />
-            <primitive object={mats.sageEnamel} attach="material" />
-          </mesh>
+          <RealisticModel
+            model="wooden_bowl_01"
+            targetHeight={0.095}
+            rotation={[0, -1.25, 0]}
+            fallback={
+              <mesh position={[0, 0.06, 0]} castShadow>
+                <cylinderGeometry args={[0.13, 0.085, 0.11, 14]} />
+                <primitive object={mats.sageEnamel} attach="material" />
+              </mesh>
+            }
+          />
           <RealisticModel
             model="lemon"
             targetHeight={0.115}
-            position={[-0.03, 0.068, -0.01]}
-            rotation={[0.18, 0.35, 0.28]}
+            position={[-0.04, 0.036, -0.01]}
+            rotation={[0.22, 0.35, 0.28]}
             fallback={
-              <mesh position={[-0.03, 0.12, 0]} scale={[1.25, 0.9, 0.9]} castShadow>
+              <mesh position={[-0.03, 0.1, 0]} scale={[1.25, 0.9, 0.9]} castShadow>
                 <dodecahedronGeometry args={[0.065, 1]} />
                 <meshStandardMaterial color="#f7e868" roughness={0.4} />
               </mesh>
@@ -1129,10 +1173,10 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
           <RealisticModel
             model="lemon"
             targetHeight={0.11}
-            position={[0.035, 0.07, 0.015]}
-            rotation={[-0.16, 1.4, -0.32]}
+            position={[0.042, 0.038, 0.022]}
+            rotation={[-0.18, 1.4, -0.32]}
             fallback={
-              <mesh position={[0.04, 0.11, 0.03]} scale={[1.25, 0.9, 0.9]} castShadow>
+              <mesh position={[0.04, 0.1, 0.03]} scale={[1.25, 0.9, 0.9]} castShadow>
                 <dodecahedronGeometry args={[0.06, 1]} />
                 <meshStandardMaterial color="#f7e868" roughness={0.4} />
               </mesh>
