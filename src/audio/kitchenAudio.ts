@@ -9,6 +9,8 @@ class KitchenAudioEngine {
   private musicGain: GainNode | null = null;
   private sizzleGain: GainNode | null = null;
   private sizzleFilter: BiquadFilterNode | null = null;
+  private sfxNoiseBuffer: AudioBuffer | null = null;
+  private lastSizzle = 0;
   private muted = true;
   private bgmTimer: number | null = null;
   private nextNoteTime = 0;
@@ -84,16 +86,26 @@ class KitchenAudioEngine {
     sizzleGain.connect(sfx);
     noiseSrc.start();
 
+    // Reusable 1s white noise buffer for transient SFX (chop, dry pour, stir)
+    const sfxNoiseSize = Math.max(1, Math.floor(ctx.sampleRate));
+    const sfxNoiseBuffer = ctx.createBuffer(1, sfxNoiseSize, ctx.sampleRate);
+    const sfxNoiseData = sfxNoiseBuffer.getChannelData(0);
+    for (let i = 0; i < sfxNoiseSize; i++) {
+      sfxNoiseData[i] = Math.random() * 2 - 1;
+    }
+
     this.ctx = ctx;
     this.masterGain = master;
     this.sfxGain = sfx;
     this.musicGain = music;
     this.sizzleGain = sizzleGain;
     this.sizzleFilter = sizzleFilter;
+    this.sfxNoiseBuffer = sfxNoiseBuffer;
 
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         this.stopBgmLoop();
+        this.lastSizzle = 0;
         if (this.sizzleGain && this.ctx) {
           this.sizzleGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.08);
         }
@@ -183,9 +195,28 @@ class KitchenAudioEngine {
     }
   }
 
+  private createSfxNoiseSource(
+    ctx: AudioContext,
+    durationSec: number
+  ): { src: AudioBufferSourceNode; offset: number } | null {
+    if (!this.sfxNoiseBuffer) return null;
+    const src = ctx.createBufferSource();
+    src.buffer = this.sfxNoiseBuffer;
+    const maxOffset = Math.max(0, this.sfxNoiseBuffer.duration - durationSec - 0.02);
+    const offset = maxOffset > 0 ? Math.random() * maxOffset : 0;
+    return { src, offset };
+  }
+
   public setSizzle(intensity01: number): void {
     if (this.muted || !this.ctx || !this.sizzleGain || !this.sizzleFilter) return;
     const clamped = Math.max(0, Math.min(1, intensity01));
+    if (
+      Math.abs(clamped - this.lastSizzle) <= 0.002 &&
+      !(clamped === 0 && this.lastSizzle !== 0)
+    ) {
+      return;
+    }
+    this.lastSizzle = clamped;
     this.sizzleGain.gain.setTargetAtTime(
       clamped * 0.24,
       this.ctx.currentTime,
@@ -203,15 +234,36 @@ class KitchenAudioEngine {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
-    const jitter = 0.95 + Math.random() * 0.1;
+    const pitchVar = 0.92 + Math.random() * 0.16;
 
-    // Wooden board knock
+    // Crisp knife-edge filtered noise transient
+    const noise = this.createSfxNoiseSource(ctx, 0.036);
+    if (noise) {
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime((1900 + Math.random() * 500) * pitchVar, now);
+      filter.Q.setValueAtTime(1.4, now);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.001, now);
+      nGain.gain.linearRampToValueAtTime(0.24, now + 0.002);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+
+      noise.src.connect(filter);
+      filter.connect(nGain);
+      nGain.connect(this.sfxGain);
+      noise.src.start(now, noise.offset);
+      noise.src.stop(now + 0.036);
+    }
+
+    // Wooden board thump
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(210 * jitter, now);
-    osc.frequency.exponentialRampToValueAtTime(75 * jitter, now + 0.07);
-    gain.gain.setValueAtTime(0.32, now);
+    osc.frequency.setValueAtTime(195 * pitchVar, now);
+    osc.frequency.exponentialRampToValueAtTime(70 * pitchVar, now + 0.068);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.3, now + 0.002);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
 
     osc.connect(gain);
@@ -240,21 +292,48 @@ class KitchenAudioEngine {
     osc.stop(now + 0.045);
   }
 
-  public playPourTick(): void {
+  public playPourTick(kind: 'liquid' | 'dry' = 'liquid'): void {
     if (this.muted) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
+
+    if (kind === 'dry') {
+      // Crisp high-frequency grain tick (salt / cracked pepper)
+      const noise = this.createSfxNoiseSource(ctx, 0.028);
+      if (!noise) return;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(4400 + Math.random() * 1800, now);
+      filter.Q.setValueAtTime(2.2, now);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.11, now + 0.002);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.024);
+
+      noise.src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.sfxGain);
+      noise.src.start(now, noise.offset);
+      noise.src.stop(now + 0.028);
+      return;
+    }
+
+    // Soft liquid glug / droplet tone (oil / stock / lemon)
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
+    const baseFreq = 320 + Math.random() * 140;
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(420 + Math.random() * 140, now);
-    gain.gain.setValueAtTime(0.08, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    osc.frequency.setValueAtTime(baseFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.48, now + 0.045);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.075, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
     osc.connect(gain);
     gain.connect(this.sfxGain);
     osc.start(now);
-    osc.stop(now + 0.065);
+    osc.stop(now + 0.07);
   }
 
   public playStir(): void {
@@ -262,17 +341,42 @@ class KitchenAudioEngine {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
+    const vary = 0.88 + Math.random() * 0.24;
+
+    // Warm wooden spoon swish / gentle scrape via swept bandpass noise
+    const noise = this.createSfxNoiseSource(ctx, 0.22);
+    if (noise) {
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(520 * vary, now);
+      filter.frequency.exponentialRampToValueAtTime(860 * vary, now + 0.14);
+      filter.Q.setValueAtTime(1.6 + Math.random() * 0.5, now);
+
+      const swishGain = ctx.createGain();
+      swishGain.gain.setValueAtTime(0.001, now);
+      swishGain.gain.linearRampToValueAtTime(0.11, now + 0.045);
+      swishGain.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
+
+      noise.src.connect(filter);
+      filter.connect(swishGain);
+      swishGain.connect(this.sfxGain);
+      noise.src.start(now, noise.offset);
+      noise.src.stop(now + 0.22);
+    }
+
+    // Soft low woody body resonance
     const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(160, now);
-    osc.frequency.linearRampToValueAtTime(240, now + 0.14);
-    gain.gain.setValueAtTime(0.14, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
-    osc.connect(gain);
-    gain.connect(this.sfxGain);
+    const resGain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(125 * vary, now);
+    osc.frequency.exponentialRampToValueAtTime(95 * vary, now + 0.16);
+    resGain.gain.setValueAtTime(0.001, now);
+    resGain.gain.linearRampToValueAtTime(0.065, now + 0.025);
+    resGain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+    osc.connect(resGain);
+    resGain.connect(this.sfxGain);
     osc.start(now);
-    osc.stop(now + 0.19);
+    osc.stop(now + 0.18);
   }
 
   public playPlateChime(): void {

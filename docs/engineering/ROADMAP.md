@@ -38,7 +38,7 @@ How we work:
 - [x] Upgrade chopping (`ChefBlade`), pouring (`HoldPourButton` + 3D spout/mill), oven multi-item placement, and interactive plating
 
 ## Step 5 — Audio Sync, Responsive HUD & Polish
-**Status:** `Pending`  
-- [ ] Drive `kitchenAudio.ts` sizzle by `temperatureC` & moisture, sync all 3 chop strokes, differentiate dry/wet pours
-- [ ] Fix CSS overlaps (`top-bar`, `station-dock`, `chef-hud-pill`, `toast-banner`) and 3D-only mode controls
-- [ ] Configure Vite manual chunking to resolve the `1.28 MB` bundle-size warning
+**Status:** `Done` (Verified 2026-12-03: `npm run build` 0 errors, `npm test` 34/34 passed, `node verify/check.mjs` 176 states / 232 transitions / 0 violations)
+- [x] Drive `kitchenAudio.ts` sizzle by `temperatureC` & moisture, sync all 3 chop strokes, differentiate dry/wet pours
+- [x] Fix CSS overlaps (`top-bar`, `station-dock`, `chef-hud-pill`, `toast-banner`) and 3D-only mode controls
+- [x] Configure Vite manual chunking to resolve the `1.28 MB` bundle-size warning

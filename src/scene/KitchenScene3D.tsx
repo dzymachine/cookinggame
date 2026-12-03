@@ -58,6 +58,15 @@ export interface KitchenScene3DProps {
   onStatsUpdate?: (stats: SceneStats) => void;
 }
 
+function computeVesselSizzle(
+  vessel: { items: KitchenItem[]; temperatureC: number },
+  weight = 1
+): number {
+  if (vessel.items.length === 0 || vessel.temperatureC < 85) return 0;
+  const tempRatio = THREE.MathUtils.clamp((vessel.temperatureC - 85) / (245 - 85), 0, 1);
+  return tempRatio * weight;
+}
+
 function itemsVisualEqual(a: KitchenItem[], b: KitchenItem[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;
@@ -712,7 +721,6 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
   const lastChopSeqRef = useRef(useKitchenStore.getState().chopSeq);
   const lastStirSeqRef = useRef(useKitchenStore.getState().stirSeq);
   const lastFeelSeqRef = useRef(useKitchenStore.getState().feelSeq);
-  const lastSizzleRef = useRef(-1);
 
   const panHeatMeshRef = useRef<THREE.Mesh>(null);
   const panHeatMatRef = useRef<THREE.MeshStandardMaterial>(null);
@@ -991,24 +999,18 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
       kState.basket[0] ??
       null;
 
-    // Sync Web Audio sizzle intensity directly without React re-renders
+    // Sync Web Audio sizzle intensity from actual vessel temperature (>=85°C..245°C) & contents
     const targetSizzle =
       liveScreen !== 'creative' || kState.timeScale === 0
         ? 0
         : Math.min(
             1,
             Math.max(
-              pan.items.length > 0 ? getHeatIntensity(pan) : 0,
-              pot.items.length > 0 ? getHeatIntensity(pot) * 0.6 : 0
-            ) / 1.3
+              computeVesselSizzle(pan, 1),
+              computeVesselSizzle(pot, 0.6)
+            )
           );
-    if (
-      Math.abs(targetSizzle - lastSizzleRef.current) > 0.002 ||
-      (targetSizzle === 0 && lastSizzleRef.current !== 0)
-    ) {
-      lastSizzleRef.current = targetSizzle;
-      kitchenAudio.setSizzle(targetSizzle);
-    }
+    kitchenAudio.setSizzle(targetSizzle);
 
     // Trigger imperative camera-feel & chop animation sequences
     if (chopSeq !== lastChopSeqRef.current) {

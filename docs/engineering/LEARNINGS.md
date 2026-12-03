@@ -44,3 +44,9 @@ A living log of architectural decisions, Three.js/R3F gotchas, and repo-specific
 ## Step 4 Learnings (2026-12-03)
 - **Hybrid Rapier + kinematic spoon stirring:** Using `@react-three/rapier` (`1.5.0`) `<Physics>` inside `<Suspense>` for 3D drops and sauté pan tosses—while keeping the spoon kinematic/analytical (`useBeforePhysicsStep` soft velocity coupling, no rigid spoon collider) and pausing `<Physics>` once settled—gives realistic 3D arcs without explosive tunneling.
 - **Pointer capture for 3D drags & hold buttons:** Both `SkilletStirSystem` and `HoldPourButton` need `setPointerCapture` + `window` `pointerup`/`pointercancel` listeners (and unmount cleanup in `HoldPourButton`) so fast mouse movement never drops drags or leaves pour VFX stuck.
+
+---
+
+## Step 5 Learnings (2026-12-03)
+- **Vite 8 / Rolldown chunk splitting:** Use `build.rolldownOptions.output.codeSplitting.groups` with priority-ordered groups and a `vendor` catch-all (`priority: 10`) so vendor chunks stay acyclic and the app entry chunk (`index`) drops from `3.7 MB` to `251 kB` (`73 kB` gzip).
+- **Web Audio SFX allocation:** Share a single pre-generated 1s white-noise `AudioBuffer` in `KitchenAudioEngine` with randomized start offsets for chop transients, dry spice ticks, and stir swishes instead of allocating buffers per sound event.

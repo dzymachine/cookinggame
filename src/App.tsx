@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Box,
@@ -9,7 +9,10 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Pause,
+  RefreshCw,
+  RotateCcw,
   ShoppingBasket,
+  Soup,
   Sun,
   Sunset,
   Thermometer,
@@ -39,7 +42,7 @@ import {
   setVesselHeat,
   stepVessel,
 } from './sim/engine';
-import { StationId, TimeScale } from './sim/types';
+import { StationId, TimeScale, VesselType } from './sim/types';
 import { StoveCondimentId, useKitchenStore } from './store/useKitchenStore';
 import { useLibraryStore } from './store/useLibraryStore';
 import { useUiStore } from './store/useUiStore';
@@ -77,12 +80,185 @@ const ChefHudPill: React.FC = () => {
   return (
     <div className="chef-hud-pill">
       <div className="chef-hud-row">
-        <span>
+        <span className="chef-hud-metric">
           <Thermometer size={11} /> {vesselLabel} {tempC}°C
         </span>
         <span>Clock {formatSimTime(simSecDisplay)}</span>
       </div>
-      <div>{tasteNote}</div>
+      <div className="chef-hud-note">{tasteNote}</div>
+    </div>
+  );
+};
+
+interface QuickBar3DProps {
+  platedCount: number;
+  score: number;
+  onSaveDish: (title: string, tags: string[]) => void;
+  onClearPlate: () => void;
+}
+
+const QuickBar3D: React.FC<QuickBar3DProps> = ({
+  platedCount,
+  score,
+  onSaveDish,
+  onClearPlate,
+}) => {
+  const [title, setTitle] = useState('');
+  const station = useKitchenStore((s) => s.station);
+  const activeStoveVessel = useKitchenStore((s) => s.activeStoveVessel);
+  const setActiveStoveVessel = useKitchenStore((s) => s.setActiveStoveVessel);
+  const replaceVessel = useKitchenStore((s) => s.replaceVessel);
+  const plateFromVessel = useKitchenStore((s) => s.plateFromVessel);
+
+  const panCount = useKitchenStore((s) => s.vessels.pan.items.length);
+  const potCount = useKitchenStore((s) => s.vessels.pot.items.length);
+  const ovenCount = useKitchenStore((s) => s.vessels.oven.items.length);
+  const panBurnt = useKitchenStore((s) => s.vessels.pan.hasBurntBits);
+  const potBurnt = useKitchenStore((s) => s.vessels.pot.hasBurntBits);
+  const ovenBurnt = useKitchenStore((s) => s.vessels.oven.hasBurntBits);
+
+  const fallbackVessel: VesselType =
+    panCount > 0 || panBurnt
+      ? 'pan'
+      : potCount > 0 || potBurnt
+        ? 'pot'
+        : ovenCount > 0 || ovenBurnt
+          ? 'baking_dish'
+          : activeStoveVessel;
+
+  const targetVessel: VesselType =
+    station === 'oven'
+      ? 'baking_dish'
+      : station === 'stove'
+        ? activeStoveVessel
+        : fallbackVessel;
+
+  const vesselShortLabel =
+    targetVessel === 'baking_dish'
+      ? 'Dish'
+      : targetVessel === 'pan'
+        ? 'Pan'
+        : 'Pot';
+
+  const vesselItemCount =
+    targetVessel === 'baking_dish'
+      ? ovenCount
+      : targetVessel === 'pan'
+        ? panCount
+        : potCount;
+
+  const vesselHasBurnt =
+    targetVessel === 'baking_dish'
+      ? ovenBurnt
+      : targetVessel === 'pan'
+        ? panBurnt
+        : potBurnt;
+
+  const showVesselControls =
+    station !== 'plating' || vesselItemCount > 0 || vesselHasBurnt;
+
+  const handleQuickSave = () => {
+    const cleanTitle = title.trim() || 'House Creation';
+    onSaveDish(cleanTitle, ['Comfort']);
+    setTitle('');
+  };
+
+  return (
+    <div
+      className="quick-bar-3d"
+      role="toolbar"
+      aria-label="3D Mode Quick Actions"
+      id="quick-bar-3d"
+    >
+      {station === 'stove' && (
+        <div
+          className="quick-vessel-switch"
+          role="group"
+          aria-label="Active stove vessel"
+        >
+          <button
+            type="button"
+            className={`quick-vessel-btn ${activeStoveVessel === 'pan' ? 'active' : ''}`}
+            onClick={() => setActiveStoveVessel('pan')}
+            id="quick-vessel-pan"
+          >
+            <Flame size={12} />
+            Skillet{panCount > 0 ? ` (${panCount})` : ''}
+          </button>
+          <button
+            type="button"
+            className={`quick-vessel-btn ${activeStoveVessel === 'pot' ? 'active' : ''}`}
+            onClick={() => setActiveStoveVessel('pot')}
+            id="quick-vessel-pot"
+          >
+            <Soup size={12} />
+            Pot{potCount > 0 ? ` (${potCount})` : ''}
+          </button>
+        </div>
+      )}
+
+      {showVesselControls && (
+        <>
+          <button
+            type="button"
+            className={`ghost-btn small ${vesselHasBurnt ? 'danger-outline' : ''}`}
+            onClick={() => replaceVessel(targetVessel)}
+            id="quick-replace-vessel-btn"
+            title={`Swap in a clean ${vesselShortLabel.toLowerCase()}`}
+          >
+            <RefreshCw size={13} />
+            Replace {vesselShortLabel}
+          </button>
+          <button
+            type="button"
+            className="secondary-btn small"
+            onClick={() => plateFromVessel(targetVessel)}
+            disabled={vesselItemCount === 0}
+            id="quick-plate-dish-btn"
+            title={`Transfer items from ${vesselShortLabel.toLowerCase()} to plate`}
+          >
+            <Utensils size={13} />
+            Plate Dish
+          </button>
+        </>
+      )}
+
+      {station === 'plating' && platedCount > 0 && (
+        <>
+          <span className="quick-score-pill">{score}/100</span>
+          <input
+            type="text"
+            className="quick-dish-input"
+            placeholder="Name dish..."
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            aria-label="Dish title"
+            id="quick-dish-title-input"
+          />
+          <button
+            type="button"
+            className="ghost-btn small"
+            onClick={onClearPlate}
+            title="Clear Plate"
+            id="quick-clear-plate-btn"
+          >
+            <RotateCcw size={13} />
+            Clear
+          </button>
+        </>
+      )}
+
+      <button
+        type="button"
+        className="primary-btn small"
+        onClick={handleQuickSave}
+        disabled={platedCount === 0}
+        id="quick-save-dish-btn"
+        title="Save plated dish to Recipe Book"
+      >
+        <BookOpen size={13} />
+        Save Dish
+      </button>
     </div>
   );
 };
@@ -370,7 +546,7 @@ export const App: React.FC = () => {
 
       {/* ==================== SCREEN 2: CREATIVE MODE KITCHEN ==================== */}
       {screen === 'creative' && (
-        <>
+        <div className="creative-hud-shell">
           <header className="top-bar">
             <div className="brand-pill">
               <button
@@ -533,77 +709,100 @@ export const App: React.FC = () => {
             </div>
           </header>
 
-          {/* 3D Direct-Click Hover Tooltip Pill */}
-          {hoverHint && (
-            <div className="hover-3d-pill" role="status">
-              {hoverHint}
+          <div className="creative-hud-workspace">
+            <div className="creative-stage-overlay">
+              {/* Top-center stacked 3D hover hint + feedback toast below top-bar */}
+              <div className="hud-top-stack">
+                {hoverHint && (
+                  <div className="hover-3d-pill" role="status">
+                    {hoverHint}
+                  </div>
+                )}
+                {toast && !viewingRecipe && (
+                  <div className="toast-banner" role="status">
+                    {toast}
+                  </div>
+                )}
+              </div>
+
+              {/* Openable Stovetop Spice Rack Popover (expands automatically as new spices are added) */}
+              {station === 'stove' && spiceRackOpen && (
+                <SpiceRackModal
+                  activeAnimatingId={condimentAnimRequest?.defId ?? null}
+                  onAddSpice={(defId) => {
+                    if (defId === 'kosher_salt' || defId === 'black_pepper') {
+                      requestStoveCondiment(defId);
+                    } else {
+                      pourCommit('pan', defId, 0.5);
+                    }
+                  }}
+                  onClose={() => setSpiceRackOpen(false)}
+                />
+              )}
+
+              {/* Bottom HUD row: compact Chef's HUD + 3D-only quick action bar */}
+              {(chefHud || !dockOpen) && (
+                <div className="hud-bottom-row">
+                  {chefHud && <ChefHudPill />}
+                  {!dockOpen && (
+                    <QuickBar3D
+                      platedCount={platedItems.length}
+                      score={evaluation.score}
+                      onSaveDish={(t, tags) => void handleSaveDish(t, tags)}
+                      onClearPlate={() => void handleClearPlate()}
+                    />
+                  )}
+                </div>
+              )}
             </div>
-          )}
 
-          {/* Optional Chef's HUD Telemetry Pill */}
-          {chefHud && <ChefHudPill />}
+            {/* Optional Collapsible Right Station Dock */}
+            {dockOpen && (
+              <aside className="station-dock">
+                {station === 'pantry' && (
+                  <PantryPanel
+                    basket={basket}
+                    onAddDiscrete={handleAddDiscrete}
+                    onLoadStarterKit={loadStarterKit}
+                    onGoToPrep={() => setStation('prep')}
+                  />
+                )}
 
-          {/* Openable Stovetop Spice Rack Popover (expands automatically as new spices are added) */}
-          {station === 'stove' && spiceRackOpen && (
-            <SpiceRackModal
-              activeAnimatingId={condimentAnimRequest?.defId ?? null}
-              onAddSpice={(defId) => {
-                if (defId === 'kosher_salt' || defId === 'black_pepper') {
-                  requestStoveCondiment(defId);
-                } else {
-                  pourCommit('pan', defId, 0.5);
-                }
-              }}
-              onClose={() => setSpiceRackOpen(false)}
-            />
-          )}
+                {station === 'prep' && (
+                  <PrepPanel
+                    basket={basket}
+                    activePrepId={activePrepId}
+                    onSelectPrep={setActivePrepId}
+                    onChop={chopItem}
+                    onSendToVessel={sendToVessel}
+                    onSendToPlate={sendToPlate}
+                    onDiscard={discardBasketItem}
+                    onGoToPantry={() => setStation('pantry')}
+                  />
+                )}
 
-          {/* Optional Collapsible Right Station Dock */}
-          {dockOpen && (
-            <aside className="station-dock">
-              {station === 'pantry' && (
-                <PantryPanel
-                  basket={basket}
-                  onAddDiscrete={handleAddDiscrete}
-                  onLoadStarterKit={loadStarterKit}
-                  onGoToPrep={() => setStation('prep')}
-                />
-              )}
+                {(station === 'stove' || station === 'oven') && (
+                  <CookingPanel mode={station} />
+                )}
 
-              {station === 'prep' && (
-                <PrepPanel
-                  basket={basket}
-                  activePrepId={activePrepId}
-                  onSelectPrep={setActivePrepId}
-                  onChop={chopItem}
-                  onSendToVessel={sendToVessel}
-                  onSendToPlate={sendToPlate}
-                  onDiscard={discardBasketItem}
-                  onGoToPantry={() => setStation('pantry')}
-                />
-              )}
-
-              {(station === 'stove' || station === 'oven') && (
-                <CookingPanel mode={station} />
-              )}
-
-              {station === 'plating' && (
-                <PlatingPanel
-                  platedItems={platedItems}
-                  evaluation={evaluation}
-                  hadBurntBits={platedHadBurntBits}
-                  onPourStart={(color) => startPour('plating', color)}
-                  onGarnishCommit={(defId, amt) =>
-                    pourCommit('plating', defId, amt)
-                  }
-                  onPourEnd={endPour}
-                  onSaveDish={(t, tags) => void handleSaveDish(t, tags)}
-                  onClearPlate={() => void handleClearPlate()}
-                />
-              )}
-            </aside>
-          )}
-        </>
+                {station === 'plating' && (
+                  <PlatingPanel
+                    platedItems={platedItems}
+                    evaluation={evaluation}
+                    hadBurntBits={platedHadBurntBits}
+                    onPourStart={(color) => startPour('plating', color)}
+                    onGarnishCommit={(defId, amt) =>
+                      pourCommit('plating', defId, amt)
+                    }
+                    onPourEnd={endPour}
+                    onSaveDish={(t, tags) => void handleSaveDish(t, tags)}
+                    onClearPlate={() => void handleClearPlate()}
+                  />
+                )}
+              </aside>
+            )}
+          </div>
+        </div>
       )}
 
       {/* ==================== SCREEN 3: STANDALONE RECIPE BOOK & TRAILS ==================== */}
@@ -632,8 +831,12 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* Feedback Toast */}
-      {toast && <div className="toast-banner">{toast}</div>}
+      {/* Feedback Toast (global fallback outside Creative stage / over modals) */}
+      {toast && (screen !== 'creative' || Boolean(viewingRecipe)) && (
+        <div className="toast-banner toast-banner-global" role="status">
+          {toast}
+        </div>
+      )}
     </div>
   );
 };
