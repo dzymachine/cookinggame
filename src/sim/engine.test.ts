@@ -66,6 +66,20 @@ describe('Cooking simulation engine', () => {
     expect(next).toBe(pan);
   });
 
+  it('returns the exact idle vessel reference without allocating when idle', () => {
+    const pan = createVessel('pan', 'pan_idle', 'Brass Skillet');
+    expect(stepVessel(pan, 0.2, 1)).toBe(pan);
+
+    const oven = createVessel('baking_dish', 'oven_idle', 'Baking Dish');
+    expect(stepVessel(oven, 0.2, 5)).toBe(oven);
+
+    // Non-idle (cooling down from 80C) still steps temperature toward ambient
+    const cooling = { ...pan, temperatureC: 80 };
+    const stepped = stepVessel(cooling, 0.2, 1);
+    expect(stepped).not.toBe(cooling);
+    expect(stepped.temperatureC).toBeLessThan(80);
+  });
+
   it('calculates macros, chef notes, burnt penalties, and generates real-life recipe', () => {
     const onion = createItem('yellow_onion', 1, 'diced', 'o');
     onion.stage = 'caramelized';

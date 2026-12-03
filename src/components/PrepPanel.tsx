@@ -1,5 +1,5 @@
 import React from 'react';
-import { Utensils, Flame, Box, Trash2 } from 'lucide-react';
+import { Utensils, Flame, Soup, Box, Trash2 } from 'lucide-react';
 import { INGREDIENTS } from '../sim/ingredients';
 import { CutStyle, KitchenItem, VesselType } from '../sim/types';
 
@@ -141,6 +141,15 @@ export const PrepPanel: React.FC<PrepPanelProps> = ({
                 >
                   <Flame size={14} />
                   Skillet
+                </button>
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={() => onSendToVessel(activeItem.id, 'pot')}
+                  id="send-to-pot-btn"
+                >
+                  <Soup size={14} />
+                  Stockpot
                 </button>
                 <button
                   type="button"

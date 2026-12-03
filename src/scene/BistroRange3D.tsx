@@ -3,17 +3,39 @@ import * as THREE from 'three';
 import { ThreeEvent, useFrame } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import { HEAT_ORDER, OVEN_TEMPS } from '../sim/engine';
-import { StationId, VesselState } from '../sim/types';
+import { useKitchenStore } from '../store/useKitchenStore';
+import { useUiStore } from '../store/useUiStore';
 import { POLY_HAVEN_MODELS } from './RealisticModels';
 
-interface BistroRange3DProps {
-  station: StationId;
-  pan: VesselState;
-  oven: VesselState;
+export interface BistroRange3DProps {
   onClickBurnerKnob?: (vessel: 'pan' | 'pot') => void;
   onClickOven?: () => void;
   onHoverHint?: (hint: string | null) => void;
   fallback?: React.ReactNode;
+}
+
+type RangeHitRole = 'pan_dial' | 'pot_dial' | 'oven' | null;
+
+function getRangeHitRole(object: THREE.Object3D | null): RangeHitRole {
+  let curr: THREE.Object3D | null = object;
+  while (curr) {
+    const name = curr.name || '';
+    if (name === 'dial_1') return 'pan_dial';
+    if (name === 'dial_2' || name === 'dial_3') return 'pot_dial';
+    if (
+      name === 'dial_4' ||
+      name === 'dial_5' ||
+      name === 'dial_6' ||
+      name === 'door_top' ||
+      name === 'Cube015' ||
+      name === 'Cube015_1' ||
+      name === 'handle_bottom_attachment'
+    ) {
+      return 'oven';
+    }
+    curr = curr.parent;
+  }
+  return null;
 }
 
 class RangeErrorBoundary extends React.Component<
@@ -33,16 +55,16 @@ class RangeErrorBoundary extends React.Component<
 }
 
 const BistroRangeInner: React.FC<Omit<BistroRange3DProps, 'fallback'>> = ({
-  station,
-  pan,
-  oven,
   onClickBurnerKnob,
   onClickOven,
   onHoverHint,
 }) => {
   const { scene } = useGLTF(POLY_HAVEN_MODELS.electric_stove);
+  const ovenLit = useKitchenStore((s) => s.vessels.oven.ovenTemp > 0);
 
   const dial1Ref = useRef<THREE.Object3D | null>(null);
+  const dial2Ref = useRef<THREE.Object3D | null>(null);
+  const dial3Ref = useRef<THREE.Object3D | null>(null);
   const dial4Ref = useRef<THREE.Object3D | null>(null);
   const doorRef = useRef<THREE.Object3D | null>(null);
   const baseDoorRotX = useRef(0);
@@ -108,6 +130,8 @@ const BistroRangeInner: React.FC<Omit<BistroRange3DProps, 'fallback'>> = ({
 
   useEffect(() => {
     dial1Ref.current = cloned.getObjectByName('dial_1') ?? null;
+    dial2Ref.current = cloned.getObjectByName('dial_2') ?? null;
+    dial3Ref.current = cloned.getObjectByName('dial_3') ?? null;
     dial4Ref.current = cloned.getObjectByName('dial_4') ?? null;
     doorRef.current = cloned.getObjectByName('door_top') ?? null;
     if (doorRef.current) {
@@ -118,10 +142,12 @@ const BistroRangeInner: React.FC<Omit<BistroRange3DProps, 'fallback'>> = ({
     };
   }, [cloned, materials]);
 
-  // Smoothly animate stove knobs & ajar oven door
+  // Smoothly animate stove knobs & ajar oven door without triggering React re-renders
   useFrame((_, rawDelta) => {
     const dt = Math.min(rawDelta, 0.1);
     const ease = 1 - Math.exp(-dt * 10);
+    const { station, vessels } = useKitchenStore.getState();
+    const { pan, pot, oven } = vessels;
 
     if (dial1Ref.current) {
       const idx = HEAT_ORDER.indexOf(pan.heatLevel);
@@ -129,6 +155,23 @@ const BistroRangeInner: React.FC<Omit<BistroRange3DProps, 'fallback'>> = ({
       dial1Ref.current.rotation.z = THREE.MathUtils.lerp(
         dial1Ref.current.rotation.z,
         targetAngle,
+        ease
+      );
+    }
+
+    const potIdx = HEAT_ORDER.indexOf(pot.heatLevel);
+    const potTargetAngle = -(potIdx / (HEAT_ORDER.length - 1)) * 2.5;
+    if (dial2Ref.current) {
+      dial2Ref.current.rotation.z = THREE.MathUtils.lerp(
+        dial2Ref.current.rotation.z,
+        potTargetAngle,
+        ease
+      );
+    }
+    if (dial3Ref.current) {
+      dial3Ref.current.rotation.z = THREE.MathUtils.lerp(
+        dial3Ref.current.rotation.z,
+        potTargetAngle,
         ease
       );
     }
@@ -154,26 +197,35 @@ const BistroRangeInner: React.FC<Omit<BistroRange3DProps, 'fallback'>> = ({
     }
   });
 
+  const emitHint = (hint: string | null) => {
+    if (onHoverHint) {
+      onHoverHint(hint);
+    } else {
+      useUiStore.getState().setHoverHint(hint);
+    }
+  };
+
   const handlePointerOver = (e: ThreeEvent<PointerEvent>) => {
-    const name = e.object?.name || '';
-    if (name === 'dial_1' || name === 'dial_2' || name === 'dial_3') {
-      e.stopPropagation();
-      document.body.style.cursor = 'pointer';
-      onHoverHint?.(
-        `Click stove knob to cycle Skillet heat (currently ${pan.heatLevel.replace('_', '-')})`
+    if (useUiStore.getState().screen !== 'creative') return;
+    const role = getRangeHitRole(e.object);
+    if (!role) return;
+
+    e.stopPropagation();
+    document.body.style.cursor = 'pointer';
+    const { station, vessels } = useKitchenStore.getState();
+
+    if (role === 'pan_dial') {
+      emitHint(
+        `Click stove knob to cycle Skillet heat (currently ${vessels.pan.heatLevel.replace('_', '-')})`
       );
-    } else if (
-      name === 'dial_4' ||
-      name === 'dial_5' ||
-      name === 'dial_6' ||
-      name === 'door_top' ||
-      name === 'handle_bottom_attachment'
-    ) {
-      e.stopPropagation();
-      document.body.style.cursor = 'pointer';
-      onHoverHint?.(
+    } else if (role === 'pot_dial') {
+      emitHint(
+        `Click stove knob to cycle Stockpot heat (currently ${vessels.pot.heatLevel.replace('_', '-')})`
+      );
+    } else {
+      emitHint(
         station === 'oven'
-          ? `Click Oven to cycle temp (currently ${oven.ovenTemp === 0 ? 'Off' : `${oven.ovenTemp}°F`})`
+          ? `Click Oven to cycle temp (currently ${vessels.oven.ovenTemp === 0 ? 'Off' : `${vessels.oven.ovenTemp}°F`})`
           : 'Click Oven door or knob to inspect & bake'
       );
     }
@@ -181,23 +233,33 @@ const BistroRangeInner: React.FC<Omit<BistroRange3DProps, 'fallback'>> = ({
 
   const handlePointerOut = () => {
     document.body.style.cursor = 'auto';
-    onHoverHint?.(null);
+    emitHint(null);
   };
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
-    const name = e.object?.name || '';
-    if (name === 'dial_1' || name === 'dial_2' || name === 'dial_3') {
-      e.stopPropagation();
-      onClickBurnerKnob?.('pan');
-    } else if (
-      name === 'dial_4' ||
-      name === 'dial_5' ||
-      name === 'dial_6' ||
-      name === 'door_top' ||
-      name === 'handle_bottom_attachment'
-    ) {
-      e.stopPropagation();
-      onClickOven?.();
+    if (useUiStore.getState().screen !== 'creative') return;
+    const role = getRangeHitRole(e.object);
+    if (!role) return;
+
+    e.stopPropagation();
+    if (role === 'pan_dial') {
+      if (onClickBurnerKnob) {
+        onClickBurnerKnob('pan');
+      } else {
+        useKitchenStore.getState().cycleBurnerKnob('pan');
+      }
+    } else if (role === 'pot_dial') {
+      if (onClickBurnerKnob) {
+        onClickBurnerKnob('pot');
+      } else {
+        useKitchenStore.getState().cycleBurnerKnob('pot');
+      }
+    } else {
+      if (onClickOven) {
+        onClickOven();
+      } else {
+        useKitchenStore.getState().cycleOvenTemp();
+      }
     }
   };
 
@@ -213,7 +275,7 @@ const BistroRangeInner: React.FC<Omit<BistroRange3DProps, 'fallback'>> = ({
         scale={scale}
       />
       {/* Warm interior oven glow when oven is heated */}
-      {oven.ovenTemp > 0 && (
+      {ovenLit && (
         <pointLight
           position={[0, 0.56, 0.14]}
           color="#ff943b"

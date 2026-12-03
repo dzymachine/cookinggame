@@ -1,0 +1,28 @@
+# Engineering Learnings & Anti-Slop Rules
+
+A living log of architectural decisions, Three.js/R3F gotchas, and repo-specific lessons discovered while building this project.
+
+---
+
+## Anti-Slop Rules (Always Enforce)
+1. **Never call React `setState` inside `useFrame`.** Read state via `store.getState()` and mutate refs/uniforms/matrices directly.
+2. **Keep `src/sim/` pure TypeScript with zero npm/React/Three imports.** `verify/check.mjs` strips TS types and runs `src/sim/engine.ts` directly in Node.
+3. **Never allocate `new THREE.Vector3()` / `new THREE.Color()` inside `useFrame` or hot emitters.** Reuse module-level scratch objects.
+4. **Never set `mat.needsUpdate = true` just for `color` or `roughness` changes.** That triggers shader recompilation; only set it when changing material structure/maps.
+5. **Use libraries before hand-rolling:** `@react-three/drei`, `zustand`, `@react-three/postprocessing`, and `react-three-rapier` replace custom boilerplate.
+
+---
+
+## Codebase Gotchas Discovered in Baseline Audit (2026-12-02)
+- **`electric_stove.gltf` door naming:** Node `door_top` has multi-primitive child meshes named `Cube015` and `Cube015_1` by `GLTFLoader`. Raycast handlers checking `e.object.name === 'door_top'` fail silently; check ancestors or mesh names.
+- **`KitchenMaterials.ts` roughness compression:** Multiplying a `roughnessMap` by `roughness < 1` compresses the authored PBR micro-roughness range toward uniform gloss. Keep `roughness: 1` when using `roughnessMap`s.
+- **Poly Haven `*_arm_1k.jpg` maps:** The GLTF files bind `metallicRoughnessTexture` without `occlusionTexture`, so `aoMap` stays `null` unless wired explicitly.
+- **`ACESFilmicToneMapping` vs `AgXToneMapping`:** ACES desaturates warm food colors (egg yolk, butter, lemon, caramel, brass). `THREE.AgXToneMapping` preserves hue saturation at high luminance.
+- **Drei `<Environment>` offline safety:** Avoid `preset="..."` in Drei `<Environment>` (fetches HDRIs from external CDN); use declarative `<Lightformer>` children inside `<Environment resolution={256} frames={1}>` for zero-network, mood-synced reflections.
+- **`verify/check.mjs` import assumption:** Uses a regex to strip `import ... from './types'` before `stripTypeScriptTypes`. Keep `src/sim/` imports clean and single-statement.
+
+---
+
+## Step 1 Learnings (2026-12-03)
+- **Zustand + R3F visual equality selectors:** Using `useStoreWithEqualityFn` for `pan.items`/`pot.items`/`oven.items` (comparing structural visual fields rather than continuous `cookProgress` floats) prevents 60 Hz React re-renders in `KitchenScene3D` while `useFrame` reads `useKitchenStore.getState()` directly.
+- **Keep `src/sim/` framework-free:** `useKitchenStore` imports `src/sim/engine.ts`, never the reverse, so `vitest` and `node verify/check.mjs` continue running in Node without React/Zustand/Three.

@@ -216,6 +216,18 @@ export function stepVessel(
   userTimeScale: TimeScale
 ): VesselState {
   if (userTimeScale === 0 || dtRealSec <= 0) return vessel;
+  if (
+    vessel.items.length === 0 &&
+    vessel.heatLevel === 'off' &&
+    (vessel.ovenTemp ?? 0) === 0 &&
+    Math.abs(vessel.temperatureC - 22) < 0.05 &&
+    !vessel.hasBurntBits &&
+    vessel.burntLevel === 0 &&
+    vessel.mixProgress === 0 &&
+    vessel.stirCount === 0
+  ) {
+    return vessel;
+  }
 
   const targetTemp =
     vessel.type === 'baking_dish'

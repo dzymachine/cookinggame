@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Flame,
   RefreshCw,
   Utensils,
   Thermometer,
   AlertTriangle,
+  Soup,
+  Sparkles,
   UtensilsCrossed,
 } from 'lucide-react';
 import { INGREDIENTS } from '../sim/ingredients';
@@ -17,59 +19,58 @@ import {
   OVEN_TEMPS,
   STAGE_LABELS,
 } from '../sim/engine';
-import {
-  HeatLevel,
-  KitchenItem,
-  OvenTemp,
-  VesselState,
-  VesselType,
-} from '../sim/types';
+import { VesselState, VesselType } from '../sim/types';
+import { PourTarget, useKitchenStore } from '../store/useKitchenStore';
+import { useUiStore } from '../store/useUiStore';
 import { HoldPourButton } from './HoldPourButton';
 
 interface CookingPanelProps {
   mode: 'stove' | 'oven';
-  pan: VesselState;
-  oven: VesselState;
-  basket: KitchenItem[];
-  chefHudEnabled: boolean;
-  onSetHeat: (vessel: 'pan' | 'pot', level: HeatLevel) => void;
-  onSetOvenTemp: (temp: OvenTemp) => void;
-  onAddFromBasket: (itemId: string, vessel: VesselType) => void;
-  onPourStart: (vessel: 'pan' | 'pot' | 'oven', color: string) => void;
-  onPourCommit: (vessel: VesselType, defId: string, amount: number) => void;
-  onPourEnd: () => void;
-  onStir: (vessel: 'pan' | 'pot') => void;
-  onReplaceVessel: (vessel: VesselType) => void;
-  onPlateFromVessel: (vessel: VesselType) => void;
 }
 
-const POURABLES = ['olive_oil', 'chicken_stock', 'lemon', 'kosher_salt', 'black_pepper'];
+const POURABLES = [
+  'olive_oil',
+  'chicken_stock',
+  'lemon',
+  'kosher_salt',
+  'black_pepper',
+];
 
-export const CookingPanel: React.FC<CookingPanelProps> = ({
-  mode,
-  pan,
-  oven,
-  basket,
-  chefHudEnabled,
-  onSetHeat,
-  onSetOvenTemp,
-  onAddFromBasket,
-  onPourStart,
-  onPourCommit,
-  onPourEnd,
-  onStir,
-  onReplaceVessel,
-  onPlateFromVessel,
-}) => {
+export const CookingPanel: React.FC<CookingPanelProps> = ({ mode }) => {
   const [tasteMsg, setTasteMsg] = useState<string | null>(null);
 
-  const vessel: VesselState =
-    mode === 'oven' ? oven : pan;
+  const activeStoveVessel = useKitchenStore((s) => s.activeStoveVessel);
+  const setActiveStoveVessel = useKitchenStore((s) => s.setActiveStoveVessel);
+  const panCount = useKitchenStore((s) => s.vessels.pan.items.length);
+  const potCount = useKitchenStore((s) => s.vessels.pot.items.length);
+  const vessel: VesselState = useKitchenStore((s) =>
+    mode === 'oven'
+      ? s.vessels.oven
+      : s.activeStoveVessel === 'pot'
+        ? s.vessels.pot
+        : s.vessels.pan
+  );
+  const basket = useKitchenStore((s) => s.basket);
+  const setHeat = useKitchenStore((s) => s.setHeat);
+  const setOvenTemp = useKitchenStore((s) => s.setOvenTemp);
+  const sendToVessel = useKitchenStore((s) => s.sendToVessel);
+  const startPour = useKitchenStore((s) => s.startPour);
+  const pourCommit = useKitchenStore((s) => s.pourCommit);
+  const endPour = useKitchenStore((s) => s.endPour);
+  const stir = useKitchenStore((s) => s.stir);
+  const replaceVessel = useKitchenStore((s) => s.replaceVessel);
+  const plateFromVessel = useKitchenStore((s) => s.plateFromVessel);
+  const chefHudEnabled = useUiStore((s) => s.chefHud);
+  const spiceRackOpen = useUiStore((s) => s.spiceRackOpen);
+  const toggleSpiceRack = useUiStore((s) => s.toggleSpiceRack);
+
+  useEffect(() => {
+    setTasteMsg(null);
+  }, [mode, activeStoveVessel]);
 
   const vesselType: VesselType =
-    mode === 'oven' ? 'baking_dish' : 'pan';
-  const pourTarget: 'pan' | 'pot' | 'oven' =
-    mode === 'oven' ? 'oven' : 'pan';
+    mode === 'oven' ? 'baking_dish' : activeStoveVessel;
+  const pourTarget: PourTarget = mode === 'oven' ? 'oven' : activeStoveVessel;
 
   const tasteNote = getTasteNote(vessel);
   const emulsion = computeVesselEmulsion(vessel);
@@ -91,7 +92,30 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({
       </div>
 
       {mode === 'stove' && (
-        <div className="section-label"><Flame size={14} /> Brass Skillet ({pan.items.length})</div>
+        <div className="vessel-tabs" role="tablist" aria-label="Stove vessels">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeStoveVessel === 'pan'}
+            className={`vessel-tab ${activeStoveVessel === 'pan' ? 'active' : ''}`}
+            onClick={() => setActiveStoveVessel('pan')}
+            id="tab-skillet"
+          >
+            <Flame size={14} />
+            Brass Skillet ({panCount})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeStoveVessel === 'pot'}
+            className={`vessel-tab ${activeStoveVessel === 'pot' ? 'active' : ''}`}
+            onClick={() => setActiveStoveVessel('pot')}
+            id="tab-stockpot"
+          >
+            <Soup size={14} />
+            Sage Stockpot ({potCount})
+          </button>
+        </div>
       )}
 
       {/* Heat / Oven Dial */}
@@ -115,7 +139,7 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({
                 key={lvl}
                 type="button"
                 className={`dial-btn heat-${lvl} ${vessel.heatLevel === lvl ? 'active' : ''}`}
-                onClick={() => onSetHeat('pan', lvl)}
+                onClick={() => setHeat(activeStoveVessel, lvl)}
                 id={`heat-${lvl}`}
               >
                 {HEAT_LABELS[lvl]}
@@ -129,7 +153,7 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({
                 key={temp}
                 type="button"
                 className={`dial-btn ${temp > 0 ? 'heat-med' : 'heat-off'} ${vessel.ovenTemp === temp ? 'active' : ''}`}
-                onClick={() => onSetOvenTemp(temp)}
+                onClick={() => setOvenTemp(temp)}
                 id={`oven-${temp}`}
               >
                 {temp === 0 ? 'Off' : `${temp}°F`}
@@ -150,7 +174,7 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({
         </div>
       )}
 
-      {/* Live Dish Blend & Emulsion Meter (Stove Skillet) */}
+      {/* Live Dish Blend & Emulsion Meter (Stove Vessels) */}
       {mode === 'stove' && vessel.items.length > 0 && (
         <div className="blend-meter-box" id="dish-blend-meter">
           <div className="blend-meter-top">
@@ -173,7 +197,9 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({
             />
           </div>
           <span className="blend-hint">
-            Drag inside the skillet to stir by hand, or click Stir to fold &amp; glaze.
+            {activeStoveVessel === 'pan'
+              ? 'Drag inside the skillet to stir by hand, or click Stir to fold & glaze.'
+              : 'Click Stir to simmer & blend ingredients in the stockpot.'}
           </span>
         </div>
       )}
@@ -234,7 +260,7 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({
                   key={item.id}
                   type="button"
                   className="basket-chip"
-                  onClick={() => onAddFromBasket(item.id, vesselType)}
+                  onClick={() => sendToVessel(item.id, vesselType)}
                 >
                   + {item.quantity} {def?.name}
                   {item.cutStyle !== 'whole' ? ` (${item.cutStyle})` : ''}
@@ -245,17 +271,37 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({
         </div>
       )}
 
-      {/* Hold-to-Pour & Sprinkle */}
+      {/* Hold-to-Pour & Stovetop Spice Rack */}
       <div className="pour-section">
-        <div className="section-label">Hold to Pour / Sprinkle</div>
+        <div className="dial-header">
+          <div className="section-label">
+            {mode === 'stove' ? 'Stovetop Liquids & Spice Rack' : 'Hold to Pour / Sprinkle'}
+          </div>
+          {mode === 'stove' && (
+            <button
+              type="button"
+              className={`chip-btn ${spiceRackOpen ? 'accent-soft' : ''}`}
+              onClick={toggleSpiceRack}
+              id="toggle-spice-rack-btn"
+            >
+              <Sparkles size={12} />
+              {spiceRackOpen ? 'Close Spice Rack' : 'Open Spice Rack'}
+            </button>
+          )}
+        </div>
+        {mode === 'stove' && (
+          <p className="blend-hint" style={{ margin: '0 0 6px' }}>
+            Click Olive Oil, Chicken Stock, Lemons, or open the wall Spice Rack in 3D for animated pours—or hold below.
+          </p>
+        )}
         <div className="pour-grid">
           {POURABLES.map((defId) => (
             <HoldPourButton
               key={defId}
               defId={defId}
-              onPourStart={(color) => onPourStart(pourTarget, color)}
-              onPourCommit={(id, amt) => onPourCommit(vesselType, id, amt)}
-              onPourEnd={onPourEnd}
+              onPourStart={(color) => startPour(pourTarget, color)}
+              onPourCommit={(id, amt) => pourCommit(vesselType, id, amt)}
+              onPourEnd={endPour}
             />
           ))}
         </div>
@@ -274,7 +320,7 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({
           <button
             type="button"
             className="secondary-btn"
-            onClick={() => onStir('pan')}
+            onClick={() => stir(activeStoveVessel)}
             disabled={vessel.items.length === 0}
             id="stir-btn"
           >
@@ -294,18 +340,23 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({
           type="button"
           className={`ghost-btn ${vessel.hasBurntBits ? 'danger-outline' : ''}`}
           onClick={() => {
-            onReplaceVessel(vesselType);
+            replaceVessel(vesselType);
             setTasteMsg(null);
           }}
           id="replace-pan-btn"
         >
           <RefreshCw size={14} />
-          Replace {mode === 'oven' ? 'Dish' : 'Pan'}
+          Replace{' '}
+          {mode === 'oven'
+            ? 'Dish'
+            : activeStoveVessel === 'pan'
+              ? 'Pan'
+              : 'Pot'}
         </button>
         <button
           type="button"
           className="primary-btn"
-          onClick={() => onPlateFromVessel(vesselType)}
+          onClick={() => plateFromVessel(vesselType)}
           disabled={vessel.items.length === 0}
           id="transfer-plate-btn"
         >

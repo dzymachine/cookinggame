@@ -998,6 +998,127 @@ body,
   color: var(--mute);
 }
 
+/* Stovetop Spice Rack Browser Popover */
+.spice-rack-popover {
+  position: fixed;
+  left: 16px;
+  top: 76px;
+  width: 288px;
+  max-height: calc(100vh - 170px);
+  overflow-y: auto;
+  background: rgba(255, 250, 244, 0.94);
+  backdrop-filter: blur(14px);
+  border: 1.5px solid var(--border);
+  border-radius: 18px;
+  box-shadow: 0 18px 42px rgba(42, 27, 20, 0.22);
+  padding: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  z-index: 25;
+}
+
+.spice-rack-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.spice-rack-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.spice-rack-sub {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: var(--mute);
+  line-height: 1.3;
+}
+
+.spice-rack-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+
+.spice-jar-card {
+  border: 1.5px solid var(--border);
+  background: #fff;
+  color: var(--ink);
+  border-radius: 13px;
+  padding: 9px 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  font-family: var(--font-ui);
+  transition: transform 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.spice-jar-card:hover {
+  border-color: var(--accent);
+  background: #fff9f2;
+  transform: translateY(-1px);
+}
+
+.spice-jar-card.adding {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.spice-jar-cap {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(61, 44, 77, 0.2);
+  flex-shrink: 0;
+}
+
+.spice-jar-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.spice-jar-meta strong {
+  font-size: 11.5px;
+  line-height: 1.2;
+}
+
+.spice-jar-meta span {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: var(--mute);
+}
+
+.spice-jar-slot-empty {
+  border: 1.5px dashed rgba(61, 44, 77, 0.16);
+  background: rgba(255, 255, 255, 0.45);
+  border-radius: 13px;
+  padding: 10px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 10.5px;
+  color: var(--mute);
+  opacity: 0.72;
+}
+
+.spice-empty-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.5px dashed rgba(61, 44, 77, 0.22);
+  flex-shrink: 0;
+}
+
 .vessel-actions {
   display: grid;
   grid-template-columns: 1fr 1fr;

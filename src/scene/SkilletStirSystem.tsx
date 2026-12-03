@@ -1,19 +1,20 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { ThreeEvent, useFrame } from '@react-three/fiber';
+import { useStoreWithEqualityFn } from 'zustand/traditional';
 import { computeVesselEmulsion, getItemVisualColor } from '../sim/engine';
 import { KitchenItem, VesselEmulsion, VesselState } from '../sim/types';
+import { useKitchenStore } from '../store/useKitchenStore';
+import { useUiStore } from '../store/useUiStore';
 import { FoodMesh3D, PIECE_COUNTS, PieceGeometry, seededOffset } from './FoodMesh3D';
 import { RealisticModel } from './RealisticModels';
 
 export interface SkilletStirSystemProps {
-  vessel: VesselState;
-  stirPulse: number;
+  vessel?: VesselState;
+  stirPulse?: number;
   enabled: boolean; // true when at stove station in creative mode
-  onManualStir?: (amount: number) => void; // called throttled (~every 260ms of dragging) so sim & audio react!
   onQuickClick?: () => void; // called on tap/click without drag (e.g., drop item or one-click auto stir)
   onAutoStirComplete?: () => void;
-  onHoverHint?: (hint: string | null) => void;
 }
 
 interface PiecePhysics {
@@ -369,15 +370,60 @@ const WholeSkilletItem: React.FC<WholeSkilletItemProps> = ({
   );
 };
 
+function panVisualEqual(a: VesselState, b: VesselState): boolean {
+  if (a === b) return true;
+  if (
+    a.hasBurntBits !== b.hasBurntBits ||
+    Math.round(a.burntLevel * 20) !== Math.round(b.burntLevel * 20) ||
+    Math.round(a.mixProgress * 40) !== Math.round(b.mixProgress * 40) ||
+    a.items.length !== b.items.length
+  ) {
+    return false;
+  }
+  const hasRawButter = a.items.some((it) => it.defId === 'butter' && it.stage === 'raw');
+  if (hasRawButter) {
+    const aCrossedMelt = a.temperatureC >= 36;
+    const bCrossedMelt = b.temperatureC >= 36;
+    if (aCrossedMelt !== bCrossedMelt) return false;
+    if (Math.round(a.temperatureC * 0.5) !== Math.round(b.temperatureC * 0.5)) return false;
+  }
+  for (let i = 0; i < a.items.length; i++) {
+    const ia = a.items[i];
+    const ib = b.items[i];
+    if (
+      ia.id !== ib.id ||
+      ia.defId !== ib.defId ||
+      ia.cutStyle !== ib.cutStyle ||
+      ia.stage !== ib.stage ||
+      ia.grams !== ib.grams
+    ) {
+      return false;
+    }
+    if (isSoftAromaticDef(ia.defId)) {
+      if (
+        Math.round(ia.cookProgress * 20) !== Math.round(ib.cookProgress * 20) ||
+        Math.round(ia.caramelizeProgress * 20) !== Math.round(ib.caramelizeProgress * 20)
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
-  vessel,
+  vessel: vesselProp,
   stirPulse,
   enabled,
-  onManualStir,
   onQuickClick,
   onAutoStirComplete,
-  onHoverHint,
 }) => {
+  const storePan = useStoreWithEqualityFn(
+    useKitchenStore,
+    (s) => s.vessels.pan,
+    panVisualEqual
+  );
+  const vessel = vesselProp ?? storePan;
   const emulsion = useMemo(() => computeVesselEmulsion(vessel), [vessel]);
 
   const rootGroupRef = useRef<THREE.Group>(null);
@@ -493,14 +539,12 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
     renderMetas,
     emulsion,
     targetSauceRadius,
-    onManualStir,
     onAutoStirComplete,
   });
   latestRef.current = {
     renderMetas,
     emulsion,
     targetSauceRadius,
-    onManualStir,
     onAutoStirComplete,
   };
 
@@ -633,8 +677,10 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
   });
 
   const lastStirPulseRef = useRef(stirPulse);
+  const lastStirSeqRef = useRef(useKitchenStore.getState().stirSeq);
+  const lastPanStirCountRef = useRef(useKitchenStore.getState().vessels.pan.stirCount);
   useEffect(() => {
-    if (stirPulse !== lastStirPulseRef.current) {
+    if (stirPulse !== undefined && stirPulse !== lastStirPulseRef.current) {
       lastStirPulseRef.current = stirPulse;
       const st = spoonStateRef.current;
       if (!st.dragging) {
@@ -678,10 +724,10 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
         st.dragging = false;
         st.hovered = false;
         document.body.style.cursor = 'auto';
-        onHoverHint?.(null);
+        useUiStore.getState().setHoverHint(null);
       }
     }
-  }, [enabled, vessel.items.length, onHoverHint]);
+  }, [enabled, vessel.items.length]);
 
   const getLocalClampedPoint = useCallback(
     (worldPoint: THREE.Vector3): [number, number] | null => {
@@ -703,28 +749,26 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
 
   const handlePlanePointerOver = useCallback(
     (e: ThreeEvent<PointerEvent>) => {
+      if (!enabled || useUiStore.getState().screen !== 'creative') return;
       e.stopPropagation();
       const st = spoonStateRef.current;
       st.hovered = true;
       document.body.style.cursor = st.dragging ? 'grabbing' : 'grab';
-      onHoverHint?.('Drag across skillet to stir with wooden spoon');
+      useUiStore.getState().setHoverHint('Drag across skillet to stir with wooden spoon');
     },
-    [onHoverHint]
+    [enabled]
   );
 
-  const handlePlanePointerOut = useCallback(
-    (e: ThreeEvent<PointerEvent>) => {
-      e.stopPropagation();
-      const st = spoonStateRef.current;
-      st.hovered = false;
-      if (st.dragging) {
-        st.dragging = false;
-      }
-      document.body.style.cursor = 'auto';
-      onHoverHint?.(null);
-    },
-    [onHoverHint]
-  );
+  const handlePlanePointerOut = useCallback((e: ThreeEvent<PointerEvent>) => {
+    e.stopPropagation();
+    const st = spoonStateRef.current;
+    st.hovered = false;
+    if (st.dragging) {
+      st.dragging = false;
+    }
+    document.body.style.cursor = 'auto';
+    useUiStore.getState().setHoverHint(null);
+  }, []);
 
   const handlePlanePointerDown = useCallback(
     (e: ThreeEvent<PointerEvent>) => {
@@ -790,9 +834,26 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
       renderMetas: metas,
       emulsion: emul,
       targetSauceRadius: tgtSauceR,
-      onManualStir: manualStirCb,
       onAutoStirComplete: autoCompleteCb,
     } = latestRef.current;
+
+    // Detect imperative auto-stir button/click events for the skillet without React prop re-renders
+    const kitchenState = useKitchenStore.getState();
+    const panStirCount = kitchenState.vessels.pan.stirCount;
+    if (kitchenState.stirSeq !== lastStirSeqRef.current) {
+      lastStirSeqRef.current = kitchenState.stirSeq;
+      if (panStirCount > lastPanStirCountRef.current && !st.dragging) {
+        if (!st.autoActive && st.presence < 0.05) {
+          st.sx = 0.175;
+          st.sz = 0.02;
+          st.svx = 0;
+          st.svz = 0;
+        }
+        st.autoActive = true;
+        st.autoElapsed = 0;
+      }
+    }
+    lastPanStirCountRef.current = panStirCount;
 
     // 1. Update Wooden Spoon trajectory (auto-stir sweep OR mouse-drag follow)
     const prevSx = st.sx;
@@ -834,7 +895,7 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
       ) {
         st.dragArcAccum = Math.min(0.12, st.dragArcAccum - MANUAL_STIR_ARC_STEP);
         st.lastManualStirMs = now;
-        manualStirCb?.(MANUAL_STIR_AMOUNT);
+        useKitchenStore.getState().stirFrom3D(MANUAL_STIR_AMOUNT, 'pan');
       }
     }
 

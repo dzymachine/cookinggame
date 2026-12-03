@@ -49,3 +49,16 @@ ts	id	event	commit	hash	note	result
 2026-12-02T23:55:33Z	waived-src-scene-kitchenmaterials-ts	waive	d2fd8e4		CC0 PBR texture loader and material factory for Warm French Bistro kitchen visuals; no simulation state rules.	waived
 2026-12-02T23:55:33Z	waived-src-scene-bistrorange3d-tsx	waive	d2fd8e4		3D GLTF stove wrapper animating range dials and oven door visually; stove heat/temp rules are verified in src/sim/engine.ts.	waived
 2026-12-02T23:55:33Z	waived-src-scene-skilletstirsystem-tsx	waive	d2fd8e4		3D visual stirring wake animation, floating wooden spoon rig, and pointer drag glue; stirVessel and emulsion math live in src/sim/engine.ts and are tested in src/sim/engine.test.ts.	waived
+2026-12-03T09:07:08Z	time-scale-and-guards	run	5150a52	b91226eff04870dc	exit 0, 0.1 s	holds
+2026-12-03T09:07:08Z	caramelize-vs-high-burn	run	5150a52	b91226eff04870dc	exit 0, 0.1 s	holds
+2026-12-03T09:07:08Z	replace-clears-burnt-bits	run	5150a52	b91226eff04870dc	exit 0, 0.1 s	holds
+2026-12-03T09:07:09Z	macros-score-and-recipe	run	5150a52	b91226eff04870dc	exit 0, 0.1 s	holds
+2026-12-03T09:07:51Z	time-scale-and-guards	sync	5150a52	b91226eff04870dc	Reviewed src/sim/engine.ts idle-vessel fast-path diff; exhaustive check passed with 0 violations.	holds
+2026-12-03T09:07:51Z	caramelize-vs-high-burn	sync	5150a52	b91226eff04870dc	Reviewed src/sim/engine.ts idle-vessel fast-path diff; exhaustive check passed with 0 violations.	holds
+2026-12-03T09:07:51Z	replace-clears-burnt-bits	sync	5150a52	b91226eff04870dc	Reviewed src/sim/engine.ts idle-vessel fast-path diff; exhaustive check passed with 0 violations.	holds
+2026-12-03T09:07:51Z	macros-score-and-recipe	sync	5150a52	b91226eff04870dc	Reviewed src/sim/engine.ts idle-vessel fast-path diff; exhaustive check passed with 0 violations.	holds
+2026-12-03T09:07:51Z	waived-src-components-spicerackmodal-tsx	waive	5150a52		Expandable spice rack UI popover delegating simulation commits to src/sim/engine.ts.	waived
+2026-12-03T09:07:52Z	waived-src-scene-stovecondiments3d-tsx	waive	5150a52		3D stovetop condiment caddy, openable bistro spice rack doors, and per-item pour/squeeze/shake/grind animations; ingredient rules live in src/sim/engine.ts.	waived
+2026-12-03T09:07:52Z	waived-src-store-usekitchenstore-ts	waive	5150a52		Zustand state adapter orchestrating pure cooking simulation functions from src/sim/engine.ts (covered by Vitest in src/store/stores.test.ts).	waived
+2026-12-03T09:07:52Z	waived-src-store-uselibrarystore-ts	waive	5150a52		Zustand auth, recipe book, and recipe trail API state adapter (covered by Vitest in src/store/stores.test.ts).	waived
+2026-12-03T09:07:52Z	waived-src-store-useuistore-ts	waive	5150a52		Zustand UI navigation, lighting mood, HUD, and spice rack drawer state (covered by Vitest in src/store/stores.test.ts).	waived

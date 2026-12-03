@@ -29,6 +29,24 @@ describe('SQLite kitchen database', () => {
     expect(db.getUserByToken(token)).toBeNull();
   });
 
+  it('prunes old sessions per user during devLogin to keep at most 5 recent sessions', () => {
+    const tokens = [];
+    for (let i = 0; i < 8; i++) {
+      tokens.push(db.devLogin({ username: 'alice' }).token);
+    }
+    const bobToken = db.devLogin({ username: 'bob' }).token;
+
+    // First 3 tokens for alice should have been pruned; last 5 should remain valid
+    for (let i = 0; i < 3; i++) {
+      expect(db.getUserByToken(tokens[i])).toBeNull();
+    }
+    for (let i = 3; i < 8; i++) {
+      expect(db.getUserByToken(tokens[i])?.username).toBe('alice');
+    }
+    // Bob's session should be unaffected
+    expect(db.getUserByToken(bobToken)?.username).toBe('bob');
+  });
+
   it('stores user recipes, fork lineage, and automatic recipe trails isolated per user', () => {
     const chefA = db.devLogin({ username: 'alice' }).user;
     const chefB = db.devLogin({ username: 'bob' }).user;

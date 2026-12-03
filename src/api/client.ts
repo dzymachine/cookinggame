@@ -2,8 +2,18 @@ import { RecipeTrail, SavedRecipe, UserProfile, UserStats } from '../sim/types';
 
 const TOKEN_KEY = 'mise_en_place_dev_token_v1';
 const FALLBACK_USER_KEY = 'mise_en_place_fallback_user_v1';
-const FALLBACK_RECIPES_KEY = 'mise_en_place_recipes_v1';
-const FALLBACK_TRAILS_KEY = 'mise_en_place_trails_v1';
+const FALLBACK_RECIPES_PREFIX = 'mise_en_place_recipes_v1';
+const FALLBACK_TRAILS_PREFIX = 'mise_en_place_trails_v1';
+
+export class ApiHttpError extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+  }
+}
 
 export function getStoredToken(): string {
   try {
@@ -22,6 +32,20 @@ export function setStoredToken(token: string): void {
   }
 }
 
+function isLocalToken(token = getStoredToken()): boolean {
+  return token.startsWith('local_');
+}
+
+function isNetworkOrOfflineError(err: unknown): boolean {
+  if (err instanceof ApiHttpError) {
+    return err.status >= 500;
+  }
+  if (err instanceof Error && err.name === 'AbortError') {
+    return false;
+  }
+  return true;
+}
+
 async function apiFetch<T>(
   path: string,
   options: RequestInit = {}
@@ -36,19 +60,41 @@ async function apiFetch<T>(
   }
   const res = await fetch(path, { ...options, headers });
   const text = await res.text();
-  const data = text ? JSON.parse(text) : {};
+  let data: Record<string, unknown> = {};
+  if (text) {
+    try {
+      data = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      if (!res.ok) {
+        throw new ApiHttpError(res.status, `API request failed (${res.status})`);
+      }
+      throw new SyntaxError(`Invalid JSON response (${res.status})`);
+    }
+  }
   if (!res.ok) {
-    throw new Error(data.error || `API request failed (${res.status})`);
+    const message =
+      typeof data.error === 'string' && data.error
+        ? data.error
+        : `API request failed (${res.status})`;
+    throw new ApiHttpError(res.status, message);
   }
   return data as T;
 }
 
-export async function checkApiHealth(): Promise<boolean> {
+async function runWithOfflineFallback<T>(
+  remoteFn: () => Promise<T>,
+  fallbackFn: () => T
+): Promise<T> {
+  if (isLocalToken()) {
+    return fallbackFn();
+  }
   try {
-    const res = await fetch('/api/health');
-    return res.ok;
-  } catch {
-    return false;
+    return await remoteFn();
+  } catch (err) {
+    if (isNetworkOrOfflineError(err)) {
+      return fallbackFn();
+    }
+    throw err;
   }
 }
 
@@ -59,7 +105,10 @@ export async function listDevUsers(): Promise<{
   try {
     const data = await apiFetch<{ users: UserProfile[] }>('/api/auth/users');
     return { users: data.users, usingDb: true };
-  } catch {
+  } catch (err) {
+    if (!isNetworkOrOfflineError(err)) {
+      throw err;
+    }
     const fallbackUser = loadFallbackUser();
     return {
       users: fallbackUser
@@ -99,7 +148,10 @@ export async function devLogin(
     });
     setStoredToken(data.token);
     return { user: data.user, stats: data.stats, usingDb: true };
-  } catch {
+  } catch (err) {
+    if (!isNetworkOrOfflineError(err)) {
+      throw err;
+    }
     const clean = username.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'chef_demo';
     const user: UserProfile = {
       id: `local_${clean}`,
@@ -123,17 +175,22 @@ export async function fetchCurrentSession(): Promise<{
 } | null> {
   const token = getStoredToken();
   if (!token) return null;
+  if (isLocalToken(token)) {
+    const user = loadFallbackUser();
+    return user ? { user, stats: computeFallbackStats(), usingDb: false } : null;
+  }
   try {
     const data = await apiFetch<{ user: UserProfile; stats: UserStats }>(
       '/api/auth/me'
     );
     return { user: data.user, stats: data.stats, usingDb: true };
-  } catch {
-    if (token.startsWith('local_')) {
-      const user = loadFallbackUser();
-      if (user) {
-        return { user, stats: computeFallbackStats(), usingDb: false };
-      }
+  } catch (err) {
+    if (err instanceof ApiHttpError && err.status === 401) {
+      setStoredToken('');
+      return null;
+    }
+    if (!isNetworkOrOfflineError(err)) {
+      throw err;
     }
     return null;
   }
@@ -141,7 +198,9 @@ export async function fetchCurrentSession(): Promise<{
 
 export async function logoutSession(): Promise<void> {
   try {
-    await apiFetch('/api/auth/logout', { method: 'POST' });
+    if (!isLocalToken()) {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    }
   } catch {
     // ignore
   } finally {
@@ -150,12 +209,13 @@ export async function logoutSession(): Promise<void> {
 }
 
 export async function fetchUserRecipes(): Promise<SavedRecipe[]> {
-  try {
-    const data = await apiFetch<{ recipes: SavedRecipe[] }>('/api/recipes');
-    return data.recipes;
-  } catch {
-    return loadFallbackRecipes();
-  }
+  return runWithOfflineFallback(
+    async () => {
+      const data = await apiFetch<{ recipes: SavedRecipe[] }>('/api/recipes');
+      return data.recipes;
+    },
+    () => loadFallbackRecipes()
+  );
 }
 
 export async function saveUserRecipe(
@@ -164,124 +224,147 @@ export async function saveUserRecipe(
     hadBurntBits?: boolean;
   }
 ): Promise<{ recipe: SavedRecipe; trail: RecipeTrail; stats: UserStats }> {
-  try {
-    return await apiFetch<{
-      recipe: SavedRecipe;
-      trail: RecipeTrail;
-      stats: UserStats;
-    }>('/api/recipes', {
-      method: 'POST',
-      body: JSON.stringify(recipe),
-    });
-  } catch {
-    const now = new Date().toISOString();
-    const saved: SavedRecipe = {
-      ...recipe,
-      id: recipe.id || `recipe_${Date.now()}`,
-      createdAt: now,
-    };
-    const allRecipes = [saved, ...loadFallbackRecipes()];
-    window.localStorage.setItem(FALLBACK_RECIPES_KEY, JSON.stringify(allRecipes));
+  return runWithOfflineFallback(
+    () =>
+      apiFetch<{
+        recipe: SavedRecipe;
+        trail: RecipeTrail;
+        stats: UserStats;
+      }>('/api/recipes', {
+        method: 'POST',
+        body: JSON.stringify(recipe),
+      }),
+    () => {
+      const now = new Date().toISOString();
+      const saved: SavedRecipe = {
+        ...recipe,
+        id: recipe.id || `recipe_${Date.now()}`,
+        createdAt: now,
+      };
+      const allRecipes = [saved, ...loadFallbackRecipes()];
+      saveFallbackRecipes(allRecipes);
 
-    const trail: RecipeTrail = {
-      id: `trail_${Date.now()}`,
-      recipeId: saved.id,
-      parentRecipeId: saved.parentRecipeId,
-      dishTitle: saved.title,
-      outcome: saved.parentRecipeId ? 'forked' : 'saved',
-      score: saved.evaluation.score,
-      ratingLabel: saved.evaluation.ratingLabel,
-      actionCount: saved.actualLog.length,
-      actionLog: saved.actualLog,
-      macros: saved.evaluation.macros,
-      hadBurntBits: Boolean(recipe.hadBurntBits),
-      createdAt: now,
-    };
-    const allTrails = [trail, ...loadFallbackTrails()];
-    window.localStorage.setItem(FALLBACK_TRAILS_KEY, JSON.stringify(allTrails));
+      const trail: RecipeTrail = {
+        id: `trail_${Date.now()}`,
+        recipeId: saved.id,
+        parentRecipeId: saved.parentRecipeId,
+        dishTitle: saved.title,
+        outcome: saved.parentRecipeId ? 'forked' : 'saved',
+        score: saved.evaluation.score,
+        ratingLabel: saved.evaluation.ratingLabel,
+        actionCount: saved.actualLog.length,
+        actionLog: saved.actualLog,
+        macros: saved.evaluation.macros,
+        hadBurntBits: Boolean(recipe.hadBurntBits),
+        createdAt: now,
+      };
+      const allTrails = [trail, ...loadFallbackTrails()];
+      saveFallbackTrails(allTrails);
 
-    return { recipe: saved, trail, stats: computeFallbackStats() };
-  }
+      return { recipe: saved, trail, stats: computeFallbackStats() };
+    }
+  );
 }
 
 export async function deleteUserRecipe(
   id: string
 ): Promise<{ deleted: boolean; stats: UserStats }> {
-  try {
-    return await apiFetch<{ deleted: boolean; stats: UserStats }>(
-      `/api/recipes/${encodeURIComponent(id)}`,
-      { method: 'DELETE' }
-    );
-  } catch {
-    const next = loadFallbackRecipes().filter((r) => r.id !== id);
-    window.localStorage.setItem(FALLBACK_RECIPES_KEY, JSON.stringify(next));
-    return { deleted: true, stats: computeFallbackStats() };
-  }
+  return runWithOfflineFallback(
+    () =>
+      apiFetch<{ deleted: boolean; stats: UserStats }>(
+        `/api/recipes/${encodeURIComponent(id)}`,
+        { method: 'DELETE' }
+      ),
+    () => {
+      const next = loadFallbackRecipes().filter((r) => r.id !== id);
+      saveFallbackRecipes(next);
+      return { deleted: true, stats: computeFallbackStats() };
+    }
+  );
 }
 
 export async function fetchUserTrails(): Promise<RecipeTrail[]> {
-  try {
-    const data = await apiFetch<{ trails: RecipeTrail[] }>('/api/trails');
-    return data.trails;
-  } catch {
-    return loadFallbackTrails();
-  }
+  return runWithOfflineFallback(
+    async () => {
+      const data = await apiFetch<{ trails: RecipeTrail[] }>('/api/trails');
+      return data.trails;
+    },
+    () => loadFallbackTrails()
+  );
 }
 
 export async function logUserTrail(
   payload: Omit<RecipeTrail, 'id' | 'createdAt' | 'actionCount'>
 ): Promise<{ trail: RecipeTrail; stats: UserStats }> {
+  return runWithOfflineFallback(
+    () =>
+      apiFetch<{ trail: RecipeTrail; stats: UserStats }>('/api/trails', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    () => {
+      const trail: RecipeTrail = {
+        ...payload,
+        id: `trail_${Date.now()}`,
+        actionCount: payload.actionLog.length,
+        createdAt: new Date().toISOString(),
+      };
+      const allTrails = [trail, ...loadFallbackTrails()];
+      saveFallbackTrails(allTrails);
+      return { trail, stats: computeFallbackStats() };
+    }
+  );
+}
+
+function getFallbackRecipesKey(): string {
+  const username = loadFallbackUser()?.username || 'chef_demo';
+  return `${FALLBACK_RECIPES_PREFIX}:${username}`;
+}
+
+function getFallbackTrailsKey(): string {
+  const username = loadFallbackUser()?.username || 'chef_demo';
+  return `${FALLBACK_TRAILS_PREFIX}:${username}`;
+}
+
+function readLocalJson<T>(key: string, fallback: T): T {
   try {
-    return await apiFetch<{ trail: RecipeTrail; stats: UserStats }>('/api/trails', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    const raw = window.localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
   } catch {
-    const trail: RecipeTrail = {
-      ...payload,
-      id: `trail_${Date.now()}`,
-      actionCount: payload.actionLog.length,
-      createdAt: new Date().toISOString(),
-    };
-    const allTrails = [trail, ...loadFallbackTrails()];
-    window.localStorage.setItem(FALLBACK_TRAILS_KEY, JSON.stringify(allTrails));
-    return { trail, stats: computeFallbackStats() };
+    return fallback;
   }
 }
 
-function loadFallbackUser(): UserProfile | null {
+function writeLocalJson(key: string, value: unknown): void {
   try {
-    const raw = window.localStorage.getItem(FALLBACK_USER_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
-function saveFallbackUser(user: UserProfile): void {
-  try {
-    window.localStorage.setItem(FALLBACK_USER_KEY, JSON.stringify(user));
+    window.localStorage.setItem(key, JSON.stringify(value));
   } catch {
     // ignore
   }
 }
 
+function loadFallbackUser(): UserProfile | null {
+  return readLocalJson<UserProfile | null>(FALLBACK_USER_KEY, null);
+}
+
+function saveFallbackUser(user: UserProfile): void {
+  writeLocalJson(FALLBACK_USER_KEY, user);
+}
+
 function loadFallbackRecipes(): SavedRecipe[] {
-  try {
-    const raw = window.localStorage.getItem(FALLBACK_RECIPES_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
+  return readLocalJson<SavedRecipe[]>(getFallbackRecipesKey(), []);
+}
+
+function saveFallbackRecipes(recipes: SavedRecipe[]): void {
+  writeLocalJson(getFallbackRecipesKey(), recipes);
 }
 
 function loadFallbackTrails(): RecipeTrail[] {
-  try {
-    const raw = window.localStorage.getItem(FALLBACK_TRAILS_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
+  return readLocalJson<RecipeTrail[]>(getFallbackTrailsKey(), []);
+}
+
+function saveFallbackTrails(trails: RecipeTrail[]): void {
+  writeLocalJson(getFallbackTrailsKey(), trails);
 }
 
 function computeFallbackStats(): UserStats {

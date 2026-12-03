@@ -16,8 +16,6 @@ const CATEGORIES: { id: 'all' | IngredientCategory; label: string }[] = [
   { id: 'fat', label: 'Fats' },
   { id: 'protein', label: 'Proteins' },
   { id: 'base', label: 'Base' },
-  { id: 'liquid', label: 'Liquids' },
-  { id: 'seasoning', label: 'Seasonings' },
 ];
 
 export const PantryPanel: React.FC<PantryPanelProps> = ({
@@ -32,6 +30,8 @@ export const PantryPanel: React.FC<PantryPanelProps> = ({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return INGREDIENT_LIST.filter((ing) => {
+      // Non-basket pourables & spices now live directly at the Stove & Spice Rack
+      if (ing.unitType !== 'discrete') return false;
       if (category !== 'all' && ing.category !== category) return false;
       if (
         q &&
@@ -55,7 +55,7 @@ export const PantryPanel: React.FC<PantryPanelProps> = ({
         <div>
           <h2 className="panel-title">Sunlit Pantry</h2>
           <p className="panel-subtitle">
-            Grab discrete ingredients for your prep basket. Pourable oils, liquids &amp; spices stay ready at every station.
+            Grab ingredients for your prep basket. Olive oil, stock, lemons &amp; the spice rack live right at the Stove.
           </p>
         </div>
       </div>

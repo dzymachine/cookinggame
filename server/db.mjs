@@ -73,6 +73,7 @@ export function openKitchenDb(dbPath = path.join(process.cwd(), 'data', 'mise_en
       created_at TEXT NOT NULL
     );
 
+    CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_recipes_user ON recipes(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_trails_user ON recipe_trails(user_id, created_at DESC);
   `);
@@ -194,6 +195,20 @@ export function openKitchenDb(dbPath = path.join(process.cwd(), 'data', 'mise_en
         row.id,
         now
       );
+
+      // Prune sessions older than 30 days and keep at most the 5 most recent per user
+      const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+      db.prepare('DELETE FROM sessions WHERE user_id = ? AND created_at < ?').run(row.id, cutoff);
+      db.prepare(
+        `DELETE FROM sessions
+         WHERE user_id = ?
+           AND token NOT IN (
+             SELECT token FROM sessions
+             WHERE user_id = ?
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT 5
+           )`
+      ).run(row.id, row.id);
 
       return { token, user: mapUser(row) };
     },
