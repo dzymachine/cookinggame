@@ -1,10 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, ThreeEvent, useFrame, useThree } from '@react-three/fiber';
+import { ContactShadows, Environment, Lightformer } from '@react-three/drei';
+import {
+  Bloom,
+  EffectComposer,
+  N8AO,
+  ToneMapping,
+  Vignette,
+} from '@react-three/postprocessing';
+import { EffectComposer as EffectComposerImpl, ToneMappingMode } from 'postprocessing';
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import {
-  createContactShadow,
   createFillLight,
   createMaterial,
   createRoundedBox,
@@ -77,6 +84,12 @@ const CAMERA_PRESETS: Record<
   oven: { pos: [0.95, 0.78, 1.48], target: [0.95, 0.58, -0.08] },
   plating: { pos: [2.85, 1.66, 0.98], target: [2.85, 0.94, 0.02] },
   recipe_book: { pos: [0.15, 2.25, 3.35], target: [0.35, 1.15, -0.2] },
+};
+
+// Elevated bird's-eye POV looking directly down into the open Sage Stockpot
+const STOVE_POT_CAMERA = {
+  pos: [1.14, 2.08, 0.36] as [number, number, number],
+  target: [1.18, 0.98, -0.28] as [number, number, number],
 };
 
 const HOME_CAMERA = {
@@ -209,6 +222,9 @@ function applyBoxWorldUvs(
   uv.needsUpdate = true;
 }
 
+// Shared placeholder material so createRoundedBox builds geometry without allocating a default material
+const ROUNDED_BLOCK_TEMP_MATERIAL = new THREE.MeshBasicMaterial();
+
 const RoundedBlock: React.FC<{
   width: number;
   height: number;
@@ -238,113 +254,150 @@ const RoundedBlock: React.FC<{
   castShadow = true,
   receiveShadow = true,
 }) => {
-  const mesh = useMemo(() => {
+  // Keep geometry independent of material/mood so toggling mood never rebuilds meshes
+  const geometry = useMemo(() => {
     const m = createRoundedBox({
       width,
       height,
       depth,
       radius,
       segments: 2,
-      preset,
-      color,
-      material,
-      castShadow,
-      receiveShadow,
+      material: ROUNDED_BLOCK_TEMP_MATERIAL,
     });
     if (typeof uvScale === 'number' && uvScale > 0) {
       applyBoxWorldUvs(m.geometry, uvScale, rotateGrainAlongX);
     }
-    return m;
-  }, [
-    width,
-    height,
-    depth,
-    radius,
-    preset,
-    color,
-    material,
-    uvScale,
-    rotateGrainAlongX,
-    castShadow,
-    receiveShadow,
-  ]);
+    return m.geometry;
+  }, [width, height, depth, radius, uvScale, rotateGrainAlongX]);
+
+  const ownedMaterial = useMemo(() => {
+    if (material) return null;
+    return createMaterial(preset, { color });
+  }, [material, preset, color]);
 
   useEffect(() => {
     return () => {
-      mesh.geometry.dispose();
-      if (!material) {
-        (mesh.material as THREE.Material).dispose();
-      }
+      geometry.dispose();
     };
-  }, [mesh, material]);
+  }, [geometry]);
 
-  return <primitive object={mesh} position={position} rotation={rotation} />;
+  useEffect(() => {
+    return () => {
+      ownedMaterial?.dispose();
+    };
+  }, [ownedMaterial]);
+
+  return (
+    <mesh
+      geometry={geometry}
+      material={material ?? ownedMaterial ?? ROUNDED_BLOCK_TEMP_MATERIAL}
+      position={position}
+      rotation={rotation}
+      castShadow={castShadow}
+      receiveShadow={receiveShadow}
+    />
+  );
 };
 
 function CuttingBoard() {
-  const board = useMemo(() => {
-    // Fine longitudinal fibres and slight colour variation between maple strips.
-    const width = 384;
-    const height = 256;
-    const pixels = new Uint8Array(width * height * 4);
-    const strips = [1, 0.95, 1.04, 0.98, 0.92, 1.02, 0.96, 1.03];
-    for (let y = 0; y < height; y++) {
-      const strip = Math.floor(y / 32);
-      for (let x = 0; x < width; x++) {
-        const bend = Math.sin(x / 55 + strip) + 0.6 * Math.sin(x / 23 + strip * 1.6);
-        const fibre = Math.sin(y * 2.3 + bend) * Math.sin(y * 0.73 + strip);
-        const band = Math.sin(y * 0.34 + bend);
-        const tone = strips[strip] + 0.034 * fibre + 0.03 * band - (y % 32 === 0 ? 0.05 : 0);
-        const i = (y * width + x) * 4;
-        pixels[i] = 204 * tone;
-        pixels[i + 1] = 153 * tone;
-        pixels[i + 2] = 99 * tone;
-        pixels[i + 3] = 255;
-      }
-    }
-    const map = new THREE.DataTexture(pixels, width, height);
-    map.colorSpace = THREE.SRGBColorSpace;
-    map.generateMipmaps = true;
-    map.minFilter = THREE.LinearMipmapLinearFilter;
-    map.magFilter = THREE.LinearFilter;
-    map.needsUpdate = true;
-    const material = createMaterial(MaterialPreset.WOOD, { map, roughness: 0.65 });
-    return createRoundedBox({ width: 0.76, height: 0.055, depth: 0.54, radius: 0.022, segments: 2, material });
-  }, []);
-  useEffect(() => () => {
-    const material = board.material as THREE.MeshStandardMaterial;
-    material.map?.dispose();
-    material.dispose();
-    board.geometry.dispose();
-  }, [board]);
   return (
     <RealisticModel
       model="wooden_cutting_board"
       fitBox={[0.76, 0.055, 0.52]}
       position={[0, 0.002, 0]}
-      fallback={<primitive object={board} position={[0, 0.028, 0]} />}
+      fallback={
+        <RoundedBlock
+          width={0.76}
+          height={0.055}
+          depth={0.54}
+          radius={0.022}
+          preset={MaterialPreset.WOOD}
+          color={0xc99660}
+          position={[0, 0.028, 0]}
+        />
+      }
     />
   );
 }
 
-const ContactShadowDisk: React.FC<{
-  radius?: number;
-  opacity?: number;
-  position: [number, number, number];
-}> = ({ radius = 0.45, opacity = 0.32, position }) => {
-  const disk = useMemo(
-    () => createContactShadow({ radius, opacity, color: '#3a241a' }),
-    [radius, opacity]
-  );
-  useEffect(() => {
-    return () => {
-      disk.geometry.dispose();
-      const mat = disk.material as THREE.MeshBasicMaterial;
-      mat.map?.dispose();
-      mat.dispose();
-    };
-  }, [disk]);
-  return <primitive object={disk} position={position} />;
+const MOOD_LIGHTING: Record<
+  LightingMood,
+  {
+    sunDirection: [number, number, number];
+    sunColor: number;
+    sunIntensity: number;
+    skySunColor: number;
+    zenith: number;
+    horizon: number;
+    ground: number;
+    fillSky: number;
+    fillGround: number;
+    fillIntensity: number;
+    interiorColor: string;
+    interiorIntensity: number;
+    envIntensity: number;
+    envBg: string;
+    envTopColor: string;
+    envTopIntensity: number;
+    envKeyColor: string;
+    envKeyIntensity: number;
+    envKeyPos: [number, number, number];
+    envFrontColor: string;
+    envFrontIntensity: number;
+    envBounceColor: string;
+    envBounceIntensity: number;
+  }
+> = {
+  morning: {
+    sunDirection: [-0.35, 0.38, -0.85],
+    sunColor: 0xfff5e4,
+    sunIntensity: 2.15,
+    skySunColor: 0xfff8df,
+    zenith: 0x6eaee6,
+    horizon: 0xfff0d9,
+    ground: 0xead7c3,
+    fillSky: 0xdbeeff,
+    fillGround: 0x8a6d56,
+    fillIntensity: 0.78,
+    interiorColor: '#fff7e8',
+    interiorIntensity: 1.35,
+    envIntensity: 0.78,
+    envBg: '#c8ddf0',
+    envTopColor: '#e8f4ff',
+    envTopIntensity: 1.8,
+    envKeyColor: '#fff4e0',
+    envKeyIntensity: 2.5,
+    envKeyPos: [-3.5, 2.8, -5],
+    envFrontColor: '#fff7eb',
+    envFrontIntensity: 1.1,
+    envBounceColor: '#c7976f',
+    envBounceIntensity: 0.65,
+  },
+  golden_hour: {
+    sunDirection: [0.45, 0.22, -0.86],
+    sunColor: 0xffbe7b,
+    sunIntensity: 2.35,
+    skySunColor: 0xffcf77,
+    zenith: 0x4b4276,
+    horizon: 0xffa66b,
+    ground: 0xb3745b,
+    fillSky: 0xffd1a9,
+    fillGround: 0x5c3e32,
+    fillIntensity: 0.68,
+    interiorColor: '#ffd09c',
+    interiorIntensity: 1.5,
+    envIntensity: 0.72,
+    envBg: '#7b6075',
+    envTopColor: '#a89bd4',
+    envTopIntensity: 1.15,
+    envKeyColor: '#ffb86c',
+    envKeyIntensity: 3.1,
+    envKeyPos: [4.0, 2.0, -5],
+    envFrontColor: '#ffd5a8',
+    envFrontIntensity: 1.35,
+    envBounceColor: '#a65e40',
+    envBounceIntensity: 0.85,
+  },
 };
 
 const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
@@ -400,7 +453,12 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
 
   const onClickPantryItem = useCallback((defId: string) => {
     if (useUiStore.getState().screen !== 'creative') return;
-    useKitchenStore.getState().addToBasket(defId);
+    useKitchenStore.getState().toggleBasketItem(defId);
+  }, []);
+
+  const onRemoveBasketItem = useCallback((itemId: string) => {
+    if (useUiStore.getState().screen !== 'creative') return;
+    useKitchenStore.getState().discardBasketItem(itemId);
   }, []);
 
   const onClickCuttingBoard = useCallback(() => {
@@ -575,24 +633,17 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
   const panCharMeshRef = useRef<THREE.Mesh>(null);
   const panCharMatRef = useRef<THREE.MeshStandardMaterial>(null);
 
+  const composerRef = useRef<EffectComposerImpl>(null);
   const feedbackRef = useRef<FeedbackController | null>(null);
   const statsAccumRef = useRef({ frames: 0, elapsed: 0, tick: 0 });
   const homeAngleRef = useRef(0);
+  const [, setContactShadowTick] = useState(0);
 
-  // Environment IBL via RoomEnvironment + PMREMGenerator
+  // Re-bake ContactShadows once after initial GLTF models finish mounting
   useEffect(() => {
-    const pmrem = new THREE.PMREMGenerator(gl);
-    const roomEnv = new RoomEnvironment();
-    const environment = pmrem.fromScene(roomEnv, 0.04);
-    scene.environment = environment.texture;
-    scene.environmentIntensity = 0.78;
-    roomEnv.dispose();
-    pmrem.dispose();
-    return () => {
-      scene.environment = null;
-      environment.dispose();
-    };
-  }, [gl, scene]);
+    const timer = window.setTimeout(() => setContactShadowTick((n) => n + 1), 650);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   // GameFeel FeedbackController
   useEffect(() => {
@@ -604,11 +655,18 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
     };
   }, []);
 
-  // Register screenshot capture callback
+  // Register screenshot capture callback (renders through EffectComposer so AgX + AO are preserved)
   useEffect(() => {
     onCaptureReady?.(() => {
       try {
-        gl.render(scene, camera);
+        if (composerRef.current) {
+          const prevAutoClear = gl.autoClear;
+          gl.autoClear = true;
+          composerRef.current.render(0);
+          gl.autoClear = prevAutoClear;
+        } else {
+          gl.render(scene, camera);
+        }
         return gl.domElement.toDataURL('image/jpeg', 0.85);
       } catch {
         return '';
@@ -616,50 +674,62 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
     });
   }, [gl, scene, camera, onCaptureReady]);
 
-  // Lighting powered by OpenGame VisualKit
+  const lighting = MOOD_LIGHTING[mood];
+
+  // Lighting powered by OpenGame VisualKit (sun direction aligned with skyDome disc)
   const sunLight = useMemo(() => {
+    const sunTarget = { x: 0.1, y: 0.9, z: -0.1 };
+    const dir = new THREE.Vector3(...lighting.sunDirection).normalize();
     const light = createSunLight({
-        color: mood === 'morning' ? 0xfff5e4 : 0xffbe7b,
-        intensity: mood === 'morning' ? 2.05 : 2.2,
-        position:
-          mood === 'morning'
-            ? { x: -4.5, y: 6.2, z: 3.8 }
-            : { x: 5.5, y: 4.0, z: 3.2 },
-        target: { x: 0.4, y: 0.9, z: 0 },
-        radius: 4.6,
-        mapSize: 1024,
+      color: lighting.sunColor,
+      intensity: lighting.sunIntensity,
+      position: {
+        x: sunTarget.x + dir.x * 10,
+        y: sunTarget.y + dir.y * 10,
+        z: sunTarget.z + dir.z * 10,
+      },
+      target: sunTarget,
+      radius: 3.6,
+      mapSize: 2048,
     });
-    light.shadow.normalBias = 0.008;
+    light.shadow.camera.left = -3.8;
+    light.shadow.camera.right = 3.8;
+    light.shadow.camera.top = 2.4;
+    light.shadow.camera.bottom = -2.2;
+    light.shadow.camera.near = 2.0;
+    light.shadow.camera.far = 18.0;
+    light.shadow.camera.updateProjectionMatrix();
+    light.shadow.normalBias = 0.012;
+    light.shadow.bias = -0.00015;
     return light;
-  }, [mood]);
+  }, [lighting]);
 
   const fillLight = useMemo(
     () =>
       createFillLight({
-        skyColor: mood === 'morning' ? 0xdbeeff : 0xffd1a9,
-        groundColor: mood === 'morning' ? 0x8a6d56 : 0x5c3e32,
-        intensity: mood === 'morning' ? 0.72 : 0.58,
+        skyColor: lighting.fillSky,
+        groundColor: lighting.fillGround,
+        intensity: lighting.fillIntensity,
       }),
-    [mood]
+    [lighting]
   );
 
   const skyDome = useMemo(() => {
     const dome = createSkyGradient({
-        radius: 60,
-        sunDirection:
-          mood === 'morning' ? [-0.35, 0.35, -0.85] : [0.45, 0.14, -0.88],
-        zenith: mood === 'morning' ? 0x6eaee6 : 0x4b4276,
-        horizon: mood === 'morning' ? 0xfff0d9 : 0xffa66b,
-        ground: mood === 'morning' ? 0xead7c3 : 0xb3745b,
-        sunColor: mood === 'morning' ? 0xfff8df : 0xffcf77,
-        cloudCoverage: 0.42,
+      radius: 60,
+      sunDirection: lighting.sunDirection,
+      zenith: lighting.zenith,
+      horizon: lighting.horizon,
+      ground: lighting.ground,
+      sunColor: lighting.skySunColor,
+      cloudCoverage: 0.42,
     });
     // The sky shader writes far-plane depth. Draw it behind the opaque
     // kitchen so covered pixels skip the procedural cloud shader.
     dome.renderOrder = 1000;
     (dome.material as THREE.ShaderMaterial).depthTest = true;
     return dome;
-  }, [mood]);
+  }, [lighting]);
 
   // Warm French Bistro CC0 PBR material suite (Poly Haven + ambientCG)
   const bistroMats = useMemo(() => createBistroKitchenMaterials(mood), [mood]);
@@ -813,6 +883,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
 
   useFrame((_, rawDelta) => {
     const dt = Math.min(rawDelta, 0.1);
+    skyDome.userData.update?.(dt);
     const uiState = useUiStore.getState();
     const liveScreen = uiState.screen;
 
@@ -893,7 +964,10 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
       );
       targetLook.current.set(...HOME_CAMERA.target);
     } else {
-      const preset = CAMERA_PRESETS[liveStation];
+      const preset =
+        liveStation === 'stove' && kState.activeStoveVessel === 'pot'
+          ? STOVE_POT_CAMERA
+          : CAMERA_PRESETS[liveStation];
       const dockShiftX =
         uiState.dockOpen && !compactPrep && liveStation !== 'recipe_book'
           ? 0.24
@@ -1087,6 +1161,60 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
 
   return (
     <>
+      {/* Mood-matched procedural IBL without external HDR network fetches */}
+      <Environment
+        resolution={256}
+        frames={1}
+        environmentIntensity={lighting.envIntensity}
+      >
+        <color attach="background" args={[lighting.envBg]} />
+        <Lightformer
+          form="rect"
+          intensity={lighting.envTopIntensity}
+          color={lighting.envTopColor}
+          scale={[10, 6, 1]}
+          position={[0, 5, 0]}
+          rotation={[Math.PI / 2, 0, 0]}
+        />
+        <Lightformer
+          form="rect"
+          intensity={lighting.envKeyIntensity}
+          color={lighting.envKeyColor}
+          scale={[5, 3.2, 1]}
+          position={lighting.envKeyPos}
+          target={[0, 1, 0]}
+        />
+        <Lightformer
+          form="rect"
+          intensity={lighting.envFrontIntensity}
+          color={lighting.envFrontColor}
+          scale={[8, 4, 1]}
+          position={[0, 2.2, 5.5]}
+          target={[0, 1, 0]}
+        />
+        <Lightformer
+          form="rect"
+          intensity={lighting.envBounceIntensity}
+          color={lighting.envBounceColor}
+          scale={[10, 8, 1]}
+          position={[0, -3.5, 0]}
+          rotation={[-Math.PI / 2, 0, 0]}
+        />
+      </Environment>
+
+      {/* Shared countertop contact shadow pass (replaces 4 radial blob textures) */}
+      <ContactShadows
+        position={[0, 0.902, -0.15]}
+        scale={[7.6, 1.4]}
+        near={0.003}
+        far={0.55}
+        frames={1}
+        opacity={0.38}
+        blur={2.2}
+        resolution={512}
+        color="#3a241a"
+      />
+
       <primitive object={skyDome} />
       <primitive object={sunLight} />
       <primitive object={sunLight.target} />
@@ -1094,8 +1222,8 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
 
       <pointLight
         position={[0.5, 2.5, 1.6]}
-        intensity={mood === 'morning' ? 0.9 : 1.15}
-        color={mood === 'morning' ? '#fff7e8' : '#ffd09c'}
+        intensity={lighting.interiorIntensity}
+        color={lighting.interiorColor}
         distance={10}
       />
 
@@ -1202,14 +1330,22 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
 
       {/* ==================== STATION 1: DIRECT-CLICK 3D PANTRY (x = -2.75, discrete basket items only) ==================== */}
       <group position={[-2.75, 0.9, -0.25]}>
-        <PantryBasket items={station === 'pantry' ? basket : []} />
+        <PantryBasket
+          items={station === 'pantry' ? basket : []}
+          onRemoveItem={isCreative ? onRemoveBasketItem : undefined}
+          onHint={onHoverHint}
+        />
         {/* Curated Single Shelf & Produce Riser (oils, stock, lemons & spices moved to Stove!) */}
         <RoundedBlock width={1.36} height={0.06} depth={0.44} material={bistroMats.countertop} uvScale={1.4} rotateGrainAlongX position={[0, 0.42, -0.16]} />
         <RoundedBlock width={0.72} height={0.12} depth={0.42} color={0xb87e4b} position={[-0.36, 0.06, 0.14]} />
 
         {/* COUNTER CRATE: Yellow Onion (Poly Haven CC0), Roma Tomato, Garlic */}
         <InteractiveProp
-          label="Click to grab Yellow Onion (+1)"
+          label={
+            basket.some((b) => b.defId === 'yellow_onion')
+              ? 'Click to remove Yellow Onion from basket'
+              : 'Click to grab Yellow Onion (+1)'
+          }
           position={[-0.58, 0.13, 0.14]}
           interactive={isCreative}
           onHoverHint={onHoverHint}
@@ -1234,7 +1370,11 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
         </InteractiveProp>
 
         <InteractiveProp
-          label="Click to grab Roma Tomato (+1)"
+          label={
+            basket.some((b) => b.defId === 'tomato')
+              ? 'Click to remove Roma Tomato from basket'
+              : 'Click to grab Roma Tomato (+1)'
+          }
           position={[-0.35, 0.13, 0.18]}
           interactive={isCreative}
           onHoverHint={onHoverHint}
@@ -1251,7 +1391,11 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
         </InteractiveProp>
 
         <InteractiveProp
-          label="Click to grab Garlic Clove (+1)"
+          label={
+            basket.some((b) => b.defId === 'garlic')
+              ? 'Click to remove Garlic Clove from basket'
+              : 'Click to grab Garlic Clove (+1)'
+          }
           position={[-0.13, 0.13, 0.12]}
           interactive={isCreative}
           onHoverHint={onHoverHint}
@@ -1269,7 +1413,11 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
 
         {/* COUNTER RIGHT: Chicken Breast Tray & Unsalted Butter Dish */}
         <InteractiveProp
-          label="Click to grab Chicken Breast (+1)"
+          label={
+            basket.some((b) => b.defId === 'chicken_breast')
+              ? 'Click to remove Chicken Breast from basket'
+              : 'Click to grab Chicken Breast (+1)'
+          }
           position={[0.2, 0.01, 0.22]}
           interactive={isCreative}
           onHoverHint={onHoverHint}
@@ -1286,7 +1434,11 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
         </InteractiveProp>
 
         <InteractiveProp
-          label="Click to grab Unsalted Butter (+1 tbsp)"
+          label={
+            basket.some((b) => b.defId === 'butter')
+              ? 'Click to remove Unsalted Butter from basket'
+              : 'Click to grab Unsalted Butter (+1 tbsp)'
+          }
           position={[0.52, 0.01, 0.22]}
           interactive={isCreative}
           onHoverHint={onHoverHint}
@@ -1304,7 +1456,11 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
 
         {/* PANTRY SHELF: Artisan Pasta Jar & Carved Wood Farm Egg Bowl */}
         <InteractiveProp
-          label="Click to grab Artisan Pasta (+1 cup)"
+          label={
+            basket.some((b) => b.defId === 'pasta')
+              ? 'Click to remove Artisan Pasta from basket'
+              : 'Click to grab Artisan Pasta (+1 cup)'
+          }
           position={[-0.3, 0.45, -0.14]}
           interactive={isCreative}
           onHoverHint={onHoverHint}
@@ -1321,7 +1477,11 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
         </InteractiveProp>
 
         <InteractiveProp
-          label="Click to grab Farm Egg (+1)"
+          label={
+            basket.some((b) => b.defId === 'egg')
+              ? 'Click to remove Farm Egg from basket'
+              : 'Click to grab Farm Egg (+1)'
+          }
           position={[0.24, 0.45, -0.14]}
           interactive={isCreative}
           onHoverHint={onHoverHint}
@@ -1358,7 +1518,9 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
         label={
           station === 'prep'
             ? activePrepItem
-              ? 'Click board or knife to cycle cut style'
+              ? (INGREDIENTS[activePrepItem.defId]?.allowedCuts.length ?? 0) > 1
+                ? 'Click board or knife to cycle cut style'
+                : `${INGREDIENTS[activePrepItem.defId]?.name ?? 'Item'} doesn't need cutting — send it to Stove or Oven`
               : 'Empty cutting board — click Pantry items to add'
             : 'Click to jump to Prep Cutting Board'
         }
@@ -1368,7 +1530,6 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
         onHoverHint={onHoverHint}
         onActivate={onClickCuttingBoard}
       >
-        <ContactShadowDisk radius={0.46} opacity={0.25} position={[0, 0.005, 0]} />
         <CuttingBoard />
       </InteractiveProp>
       <group position={[-0.95, 0.9, 0.02]}>
@@ -1497,7 +1658,6 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
 
         {/* Realistic CC0 Poly Haven Enamel Stockpot ("Sage Stockpot") resting on back-right burner */}
         <group position={[0.25, 0.905, -0.16]}>
-          <ContactShadowDisk radius={0.24} opacity={0.28} position={[0, 0.003, 0]} />
           <group
             onPointerOver={(e) => {
               if (!isCreative) return;
@@ -1579,7 +1739,10 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
                   const solidIdx = solids.findIndex((s) => s.id === item.id);
                   const totalSolids = Math.max(1, solids.length);
                   const angle = (solidIdx / totalSolids) * Math.PI * 2;
-                  const dist = totalSolids === 1 ? 0 : 0.034;
+                  const dist =
+                    totalSolids === 1 || item.defId === 'pasta' || item.cutStyle !== 'whole'
+                      ? 0
+                      : 0.032;
                   const potGlazeStrength =
                     potEmulsion.mixProgress > 0.05
                       ? Math.min(
@@ -1597,7 +1760,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
                         0.008 + (idx % 3) * 0.008,
                         Math.sin(angle) * dist,
                       ]}
-                      scale={0.42}
+                      scale={item.defId === 'pasta' ? 0.35 : 0.42}
                       glazeColor={potEmulsion.sauceColor}
                       glazeStrength={potGlazeStrength}
                       slump={potSlump}
@@ -1612,7 +1775,6 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
 
         {/* ---- HAMMERED BRASS SKILLET + INTERACTIVE STIRRING & EMULSION PHYSICS ---- */}
         <group position={[-0.24, 0.905, 0.18]}>
-          <ContactShadowDisk radius={0.34} opacity={0.34} position={[0, 0.003, 0]} />
           <group
             onPointerOver={(e) => {
               if (!isCreative) return;
@@ -1753,7 +1915,6 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
         onHoverHint={onHoverHint}
         onActivate={onClickPlate}
       >
-        <ContactShadowDisk radius={0.48} opacity={0.28} position={[0, 0.005, 0]} />
         <mesh position={[0, 0.01, 0]} receiveShadow>
           <cylinderGeometry args={[0.46, 0.47, 0.018, 28]} />
           <meshStandardMaterial color="#d2a472" roughness={0.82} />
@@ -1769,6 +1930,13 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
         {/* 1:1 transferred dish matching the skillet's exact marbled emulsion & swirled pieces */}
         <PlatedDish3D />
       </InteractiveProp>
+
+      <EffectComposer ref={composerRef} multisampling={4}>
+        <N8AO aoRadius={0.45} distanceFalloff={0.85} intensity={1.35} />
+        <Bloom mipmapBlur luminanceThreshold={1.05} intensity={0.35} />
+        <Vignette darkness={0.32} offset={0.32} />
+        <ToneMapping mode={ToneMappingMode.AGX} />
+      </EffectComposer>
     </>
   );
 };
@@ -1782,7 +1950,7 @@ export const KitchenScene3D: React.FC<KitchenScene3DProps> = (props) => {
       gl={{
         antialias: true,
         preserveDrawingBuffer: false,
-        toneMapping: THREE.ACESFilmicToneMapping,
+        toneMapping: THREE.NoToneMapping,
         toneMappingExposure: 0.96,
         outputColorSpace: THREE.SRGBColorSpace,
       }}

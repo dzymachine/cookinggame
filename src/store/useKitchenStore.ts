@@ -106,6 +106,7 @@ export interface KitchenStoreState {
   commitStoveCondiment: (defId: StoveCondimentId) => void;
 
   addToBasket: (defId: string, quantity?: number, cutStyle?: CutStyle) => void;
+  toggleBasketItem: (defId: string) => void;
   loadStarterKit: (kit: StarterKitId) => void;
   chopItem: (id: string, cut: CutStyle) => void;
   sendToVessel: (itemId: string, vesselType: VesselType) => void;
@@ -328,6 +329,33 @@ export const useKitchenStore = create<KitchenStoreState>()(
       }));
       kitchenAudio.playDialClick();
       useUiStore.getState().showToast(`Added ${def.name} to prep basket`);
+    },
+
+    toggleBasketItem: (defId) => {
+      const def = INGREDIENTS[defId];
+      if (!def) return;
+      const state = get();
+      // Remove the most recently added matching item if already in the basket
+      let existingIdx = -1;
+      for (let i = state.basket.length - 1; i >= 0; i--) {
+        if (state.basket[i].defId === defId) {
+          existingIdx = i;
+          break;
+        }
+      }
+      if (existingIdx >= 0) {
+        const target = state.basket[existingIdx];
+        const next = removeFromBasket(state.basket, state.activePrepId, target.id);
+        set({
+          basket: next.basket,
+          activePrepId: next.activePrepId,
+          feelSeq: state.feelSeq + 1,
+        });
+        kitchenAudio.playDialClick();
+        useUiStore.getState().showToast(`Removed ${def.name} from prep basket`);
+        return;
+      }
+      get().addToBasket(defId);
     },
 
     loadStarterKit: (kit) => {

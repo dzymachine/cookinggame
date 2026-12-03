@@ -14,7 +14,17 @@ const shelf: Record<string, Point> = {
   butter: [0.42, 0.01, 0.24], pasta: [-0.44, 0.45, -0.14], egg: [-0.26, 0.91, -0.14],
 };
 
-function BasketItem({ item, index }: { item: KitchenItem; index: number }) {
+function BasketItem({
+  item,
+  index,
+  onRemove,
+  onHint,
+}: {
+  item: KitchenItem;
+  index: number;
+  onRemove?: (id: string) => void;
+  onHint?: (hint: string | null) => void;
+}) {
   const group = useRef<THREE.Group>(null);
   const elapsed = useRef(0);
   const start = shelf[item.defId] ?? [0, 0.4, 0];
@@ -22,6 +32,7 @@ function BasketItem({ item, index }: { item: KitchenItem; index: number }) {
   const x = (slot % 5 - 2) * 0.084 + 0.12;
   const z = 0.49 + Math.floor(slot / 5) * 0.09;
   const y = 0.035 + Math.min(3, Math.floor(index / 10)) * 0.043;
+  const name = INGREDIENTS[item.defId]?.name ?? item.defId;
   useFrame((_, dt) => {
     if (!group.current || elapsed.current >= 1) return;
     const t = elapsed.current = Math.min(1, elapsed.current + dt / 0.62);
@@ -34,7 +45,30 @@ function BasketItem({ item, index }: { item: KitchenItem; index: number }) {
     group.current.rotation.y = ease * (slot % 3 - 1) * 0.75;
     group.current.scale.setScalar(1 - ease * 0.53);
   });
-  return <group ref={group} position={start}><FoodMesh3D item={item} /></group>;
+  return (
+    <group
+      ref={group}
+      position={start}
+      onClick={(e) => {
+        if (!onRemove) return;
+        e.stopPropagation();
+        onRemove(item.id);
+      }}
+      onPointerOver={(e) => {
+        if (!onRemove) return;
+        e.stopPropagation();
+        document.body.style.cursor = 'pointer';
+        onHint?.(`Click to remove ${name} from basket`);
+      }}
+      onPointerOut={() => {
+        if (!onRemove) return;
+        document.body.style.cursor = 'auto';
+        onHint?.(null);
+      }}
+    >
+      <FoodMesh3D item={item} />
+    </group>
+  );
 }
 
 // All of the basket slats share one unit box and one material.
@@ -73,10 +107,26 @@ function BasketFrame() {
   );
 }
 
-export function PantryBasket({ items }: { items: KitchenItem[] }) {
+export function PantryBasket({
+  items,
+  onRemoveItem,
+  onHint,
+}: {
+  items: KitchenItem[];
+  onRemoveItem?: (id: string) => void;
+  onHint?: (hint: string | null) => void;
+}) {
   return <>
     <BasketFrame />
-    {items.map((item, index) => <BasketItem key={item.id} item={item} index={index} />)}
+    {items.map((item, index) => (
+      <BasketItem
+        key={item.id}
+        item={item}
+        index={index}
+        onRemove={onRemoveItem}
+        onHint={onHint}
+      />
+    ))}
   </>;
 }
 
@@ -85,12 +135,18 @@ export function PrepIngredient({ item, active, index, count, cutContactTime, onP
   cutContactTime: number; onPick: () => void; onHint?: (hint: string | null) => void;
 }) {
   const group = useRef<THREE.Group>(null);
+  const def = INGREDIENTS[item.defId];
+  const cuttable = (def?.allowedCuts.length ?? 0) > 1;
+  // Uncuttable items (butter, egg, pasta) stay staged neatly beside the cutting board, never on it.
+  const onBoard = active && cuttable;
   const columns = Math.max(1, Math.ceil(count / 8));
   const column = Math.floor(index / 8);
   const side = index % 2 ? 1 : -1;
-  const x = active ? 0 : side * (0.39 + (column + 0.5) * 0.3 / columns);
-  const z = active ? 0 : -0.32 + Math.floor(index % 8 / 2) * 0.20;
-  const size = active ? 1 : Math.min(0.62, 0.75 / columns);
+  const x = onBoard ? 0 : side * (0.39 + (column + 0.5) * 0.3 / columns);
+  const z = onBoard ? 0 : -0.32 + Math.floor(index % 8 / 2) * 0.20;
+  const baseScale = Math.min(0.62, 0.75 / columns);
+  const size = onBoard ? 1 : active ? Math.min(0.76, baseScale * 1.18) : baseScale;
+  const targetY = onBoard ? 0.058 : active ? 0.022 : 0.008;
   useFrame((_, dt) => {
     const g = group.current;
     if (!g) return;
@@ -98,11 +154,16 @@ export function PrepIngredient({ item, active, index, count, cutContactTime, onP
     g.position.x += (x - g.position.x) * ease;
     g.position.z += (z - g.position.z) * ease;
     const lift = Math.min(0.09, Math.abs(x - g.position.x) * 0.35);
-    g.position.y += ((active ? 0.058 : 0.008) + lift - g.position.y) * ease;
+    g.position.y += (targetY + lift - g.position.y) * ease;
     g.scale.setScalar(THREE.MathUtils.lerp(g.scale.x, size, ease));
   });
+  const hoverLabel = onBoard
+    ? 'Click to change cut'
+    : active && !cuttable
+      ? `${def?.name ?? item.defId} — ready as-is (send to Skillet, Pot, or Oven)`
+      : `Select ${def?.name ?? item.defId}`;
   return <group ref={group} onClick={e => { e.stopPropagation(); onPick(); }}
-    onPointerOver={e => { e.stopPropagation(); onHint?.(active ? 'Click to change cut' : 'Select ' + INGREDIENTS[item.defId].name); }}
+    onPointerOver={e => { e.stopPropagation(); onHint?.(hoverLabel); }}
     onPointerOut={() => onHint?.(null)}>
     <mesh position={[0, 0.07, 0]}>
       <boxGeometry args={[0.24, 0.17, 0.24]} /><meshBasicMaterial visible={false} />
