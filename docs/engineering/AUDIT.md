@@ -22,14 +22,14 @@
 
 ## 2. Core Simulation (`src/sim/engine.ts`)
 
-- [ ] **Cut-style & thermal mass ignored (`src/sim/engine.ts:245-400`)**: `cutStyle` and `quantity` do not affect cook/burn rates (minced garlic = whole garlic; 5 onions = 1 onion).
-- [ ] **Zero carryover cooking (`src/sim/engine.ts:225-231`)**: Turning burner `'off'` immediately halts cooking even at `245°C`.
-- [ ] **Onion stage regression (`src/sim/engine.ts:316-340`)**: Raising heat to `med`/`high` regresses `'caramelized'` back to `'seared'`/`'golden'`; `caramProg` ignores intensity/temp.
-- [ ] **Butter vs. olive oil burn rates (`src/sim/engine.ts:305-315, 373-382`)**: Butter burns slower than olive oil on `med` and never burns on `low`/`med_low`.
-- [ ] **Pasta & liquid check (`src/sim/engine.ts:236-240, 351-358`)**: `hasLiquid` doesn't exclude burnt items and treats 1 tbsp lemon/tomato as boiling liquid; wet pasta never burns and liquids never evaporate.
-- [ ] **Oven temp clamping (`src/sim/engine.ts:81-83, 272-291`)**: `300°F` (`0.25`) is clamped to `0.35` (same as `low` stovetop); `400°F` is excluded from `isHighHeat`.
-- [ ] **Stir burn-reset exploit (`src/sim/engine.ts:151-169`, `App.tsx:471-485`)**: Spamming `#stir-btn` resets `burnProgress` even with heat `'off'`.
-- [ ] **Evaluation & recipe exploits (`src/sim/engine.ts:788-811, 855-896, 958-1105`)**: `evaluateDish` awards flat flavor per array entry (pour-splitting exploit); `generateRealLifeRecipe` ignores `ActionLogEntry` and vessel type.
+- [x] **Cut-style & thermal mass (`src/sim/engine.ts`)**: Added `CUT_COOK_MULT` (`whole: 1.0` to `minced: 1.65`) and pan crowding `massFactor` (`<= 350g` = `1.0`, scales down to `0.55`).
+- [x] **Carryover cooking (`src/sim/engine.ts`)**: Cooling uses slower alpha (`0.18` vs `0.45`) and continues cooking while `nextTemp >= 85°C` after heat turns off.
+- [x] **Onion stage regression (`src/sim/engine.ts`)**: Prevented regression from `'caramelized'` and fixed non-caramelizing progression (`warming -> translucent -> golden -> seared`).
+- [x] **Butter vs. olive oil burn rates (`src/sim/engine.ts`)**: Butter burns earlier/at lower heat than olive oil; `olive_oil` tracks smoke/burn in `stepVessel` while `isTrackedCookingIngredient('olive_oil')` stays `false` for UI.
+- [x] **Pasta & liquid check (`src/sim/engine.ts`)**: `hasLiquid` excludes burnt items and requires `>= 60g` non-fat liquid/tomato; wet pasta can burn past `cookProg > 1.85`.
+- [x] **Oven temp clamping (`src/sim/engine.ts`)**: `300°F` (`0.25`) is no longer clamped up to `0.35` (`Math.max(0.2, intensity)`), and `isHighHeat` triggers at `ovenTemp >= 400`.
+- [x] **Stir burn-reset exploit (`src/sim/engine.ts`)**: `stirVessel` reduces `burnProgress` by `-0.06` only when `temperatureC >= 55` and heat is active.
+- [x] **Evaluation & recipe exploits (`src/sim/engine.ts`)**: `evaluateDish` aggregates by `defId` (eliminating pour-splitting exploit) and critiques overcooked/raw pasta, egg, and chicken; `generateRealLifeRecipe` reads `ActionLogEntry` vessel types and lists only seasonings present.
 
 ---
 

@@ -26,3 +26,9 @@ A living log of architectural decisions, Three.js/R3F gotchas, and repo-specific
 ## Step 1 Learnings (2026-12-03)
 - **Zustand + R3F visual equality selectors:** Using `useStoreWithEqualityFn` for `pan.items`/`pot.items`/`oven.items` (comparing structural visual fields rather than continuous `cookProgress` floats) prevents 60 Hz React re-renders in `KitchenScene3D` while `useFrame` reads `useKitchenStore.getState()` directly.
 - **Keep `src/sim/` framework-free:** `useKitchenStore` imports `src/sim/engine.ts`, never the reverse, so `vitest` and `node verify/check.mjs` continue running in Node without React/Zustand/Three.
+
+---
+
+## Step 2 Learnings (2026-12-03)
+- **UI doneness tracking vs. physical smoke point:** `isTrackedCookingIngredient('olive_oil')` stays `false` so UI panels don't clutter with oil doneness rows, while `stepVessel` still simulates `olive_oil` heating and smoke/burn thresholds (skipping only seasonings and `lemon`).
+- **Aggregating by `defId` in `evaluateDish`:** Scoring per array entry creates a pour-splitting exploit; always aggregate quantities/grams by `defId` before computing flavor, macros, and penalties.

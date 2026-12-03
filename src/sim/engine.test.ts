@@ -7,11 +7,14 @@ import {
   evaluateDish,
   generateRealLifeRecipe,
   getBaselineTimeMultiplier,
+  isTrackedCookingIngredient,
   replaceVessel,
   setVesselHeat,
+  setVesselOvenTemp,
   stepVessel,
   stirVessel,
 } from './engine';
+import type { ActionLogEntry } from './types';
 
 describe('Cooking simulation engine', () => {
   it('uses 1x baseline for quick ingredients (<3 min) and 5x for long ingredients (>=3 min)', () => {
@@ -109,7 +112,7 @@ describe('Cooking simulation engine', () => {
     ).toBe(true);
   });
 
-  it('raises mixProgress and stirCount on stirVessel, preserves burn-protection, and resets on replaceVessel', () => {
+  it('raises mixProgress and stirCount on stirVessel, limits burn-protection to hot active heat, and resets on replaceVessel', () => {
     let pan = createVessel('pan', 'pan_stir', 'Skillet');
     expect(pan.mixProgress).toBe(0);
     expect(pan.stirCount).toBe(0);
@@ -121,26 +124,44 @@ describe('Cooking simulation engine', () => {
 
     const onion = createItem('yellow_onion', 1, 'diced', 'o');
     onion.burnProgress = 0.3;
+    const burntGarlic = createItem('garlic', 1, 'minced', 'g');
+    burntGarlic.stage = 'burnt';
+    burntGarlic.burnProgress = 1.2;
     pan = addItemToVessel(pan, onion);
+    pan = addItemToVessel(pan, burntGarlic);
     pan = addItemToVessel(pan, createItem('butter', 2, 'whole', 'b'));
 
-    // Default stir amount (0.22) + burn protection (-0.14)
+    // Cold / off pan: stirring mixes but does NOT reduce burnProgress
     pan = stirVessel(pan);
     expect(pan.stirCount).toBe(1);
     expect(pan.mixProgress).toBeCloseTo(0.22, 4);
-    expect(pan.items[0].burnProgress).toBeCloseTo(0.16, 4);
+    expect(pan.items[0].burnProgress).toBeCloseTo(0.3, 4);
 
-    // Custom manual drag stir amount (0.08)
+    // Hot pan with burner off: still does NOT reduce burnProgress
+    pan = { ...pan, temperatureC: 120 };
     pan = stirVessel(pan, 0.08);
     expect(pan.stirCount).toBe(2);
     expect(pan.mixProgress).toBeCloseTo(0.3, 4);
-    expect(pan.items[0].burnProgress).toBeCloseTo(0.02, 4);
+    expect(pan.items[0].burnProgress).toBeCloseTo(0.3, 4);
+
+    // Burner on, but still cold (< 55C): does NOT reduce burnProgress
+    pan = setVesselHeat(pan, 'med');
+    pan = { ...pan, temperatureC: 40 };
+    pan = stirVessel(pan, 0.05);
+    expect(pan.items[0].burnProgress).toBeCloseTo(0.3, 4);
+
+    // Active heat (>= 55C and heatLevel !== 'off'): reduces non-burnt burnProgress by 0.06, never resets burnt
+    pan = { ...pan, temperatureC: 120 };
+    pan = stirVessel(pan, 0.05);
+    expect(pan.items[0].burnProgress).toBeCloseTo(0.24, 4);
+    expect(pan.items[1].stage).toBe('burnt');
+    expect(pan.items[1].burnProgress).toBeCloseTo(1.2, 4);
 
     // Clamps mixProgress at 1 and burnProgress at 0
     for (let i = 0; i < 6; i++) {
       pan = stirVessel(pan);
     }
-    expect(pan.stirCount).toBe(8);
+    expect(pan.stirCount).toBe(10);
     expect(pan.mixProgress).toBe(1);
     expect(pan.items[0].burnProgress).toBe(0);
 
@@ -217,5 +238,424 @@ describe('Cooking simulation engine', () => {
     expect(brothEmulsion.viscosity).toBeGreaterThanOrEqual(0.2);
     expect(brothEmulsion.viscosity).toBeLessThan(e4.viscosity);
     expect(e4.viscosity).toBeLessThanOrEqual(1.0);
+  });
+
+  it('tracks only main ingredients in UI helpers while seasonings and lemon stay untracked and olive oil resists burning', () => {
+    expect(isTrackedCookingIngredient('yellow_onion')).toBe(true);
+    expect(isTrackedCookingIngredient('chicken_breast')).toBe(true);
+    expect(isTrackedCookingIngredient('butter')).toBe(true);
+    expect(isTrackedCookingIngredient('chicken_stock')).toBe(true);
+
+    expect(isTrackedCookingIngredient('kosher_salt')).toBe(false);
+    expect(isTrackedCookingIngredient('black_pepper')).toBe(false);
+    expect(isTrackedCookingIngredient('olive_oil')).toBe(false);
+    expect(isTrackedCookingIngredient('lemon')).toBe(false);
+
+    let pan = createVessel('pan', 'pan_untracked', 'Skillet');
+    pan = setVesselHeat(pan, 'high');
+    pan = addItemToVessel(pan, createItem('olive_oil', 1, 'whole', 'oil'));
+    pan = addItemToVessel(pan, createItem('kosher_salt', 1, 'whole', 'salt'));
+    pan = addItemToVessel(pan, createItem('black_pepper', 1, 'whole', 'pep'));
+    pan = addItemToVessel(pan, createItem('lemon', 1, 'whole', 'lem'));
+    pan = addItemToVessel(pan, createItem('yellow_onion', 1, 'diced', 'onion'));
+
+    for (let i = 0; i < 60; i++) {
+      pan = stepVessel(pan, 1, 1);
+    }
+
+    const oil = pan.items.find((x) => x.defId === 'olive_oil')!;
+    const salt = pan.items.find((x) => x.defId === 'kosher_salt')!;
+    const pepper = pan.items.find((x) => x.defId === 'black_pepper')!;
+    const lemon = pan.items.find((x) => x.defId === 'lemon')!;
+    const onion = pan.items.find((x) => x.defId === 'yellow_onion')!;
+
+    // Olive oil warms/shimmers but resists burning across 60s on high heat
+    expect(oil.realLifeCookedSec).toBeGreaterThan(0);
+    expect(oil.stage).toBe('golden');
+    expect(salt.stage).toBe('raw');
+    expect(salt.realLifeCookedSec).toBe(0);
+    expect(pepper.stage).toBe('raw');
+    expect(pepper.realLifeCookedSec).toBe(0);
+    expect(lemon.stage).toBe('raw');
+    expect(lemon.realLifeCookedSec).toBe(0);
+    // Main ingredient still cooks normally with olive oil acting as fat
+    expect(onion.realLifeCookedSec).toBeGreaterThan(0);
+    expect(onion.stage).not.toBe('raw');
+  });
+
+  it('cooks and burns minced garlic faster than whole garlic and slows overcrowded pans', () => {
+    let pan = createVessel('pan', 'pan_cut', 'Skillet');
+    pan = setVesselHeat(pan, 'high');
+    pan = addItemToVessel(pan, createItem('garlic', 1, 'minced', 'g_minced'));
+    pan = addItemToVessel(pan, createItem('garlic', 1, 'whole', 'g_whole'));
+
+    for (let i = 0; i < 55; i++) {
+      pan = stepVessel(pan, 1, 1);
+    }
+
+    const minced = pan.items.find((i) => i.id.endsWith('g_minced'))!;
+    const whole = pan.items.find((i) => i.id.endsWith('g_whole'))!;
+    expect(minced.cookProgress).toBeGreaterThan(whole.cookProgress);
+    expect(minced.burnProgress).toBeGreaterThan(whole.burnProgress);
+    expect(minced.stage).toBe('burnt');
+    expect(whole.stage).not.toBe('burnt');
+
+    // Overcrowded pan (> 350g) cooks slower than small batch
+    let lightPan = createVessel('pan', 'pan_light', 'Skillet');
+    lightPan = setVesselHeat(lightPan, 'med');
+    lightPan = addItemToVessel(
+      lightPan,
+      createItem('chicken_breast', 1, 'whole', 'c1')
+    );
+
+    let heavyPan = createVessel('pan', 'pan_heavy', 'Skillet');
+    heavyPan = setVesselHeat(heavyPan, 'med');
+    heavyPan = addItemToVessel(
+      heavyPan,
+      createItem('chicken_breast', 8, 'whole', 'c8')
+    );
+
+    for (let i = 0; i < 15; i++) {
+      lightPan = stepVessel(lightPan, 2, 1);
+      heavyPan = stepVessel(heavyPan, 2, 1);
+    }
+    expect(heavyPan.items[0].cookProgress).toBeLessThan(
+      lightPan.items[0].cookProgress
+    );
+  });
+
+  it('cools slower when turned off and continues carryover cooking while temperature stays >= 85C', () => {
+    // Compare heating rate vs cooling rate
+    let hotPan = createVessel('pan', 'pan_heat', 'Skillet');
+    hotPan = setVesselHeat(hotPan, 'high');
+    hotPan = stepVessel(hotPan, 1, 1);
+    const heatDelta = hotPan.temperatureC - 22;
+
+    let offPan = createVessel('pan', 'pan_cool', 'Skillet');
+    offPan.temperatureC = 245;
+    offPan = setVesselHeat(offPan, 'off');
+    offPan = addItemToVessel(offPan, createItem('egg', 1, 'whole', 'e1'));
+    const beforeCook = offPan.items[0].cookProgress;
+
+    offPan = stepVessel(offPan, 1, 1);
+    const coolDelta = 245 - offPan.temperatureC;
+    // Both have same temp span (223C), so 0.18 coolRate drops less than 0.45 heatRate
+    expect(coolDelta).toBeLessThan(heatDelta);
+    expect(offPan.temperatureC).toBeGreaterThanOrEqual(85);
+    expect(offPan.items[0].cookProgress).toBeGreaterThan(beforeCook);
+
+    // Once cooled below 85C with burner off, carryover cooking stops
+    let coolPan = createVessel('pan', 'pan_cold_off', 'Skillet');
+    coolPan.temperatureC = 80;
+    coolPan = addItemToVessel(coolPan, createItem('egg', 1, 'whole', 'e2'));
+    coolPan = stepVessel(coolPan, 2, 1);
+    expect(coolPan.temperatureC).toBeLessThan(80);
+    expect(coolPan.items[0].cookProgress).toBe(0);
+  });
+
+  it('never regresses caramelized onions and advances medium/high onions through golden to seared', () => {
+    let pan = createVessel('pan', 'pan_onion', 'Skillet');
+    const onion = createItem('yellow_onion', 1, 'diced', 'o');
+    onion.stage = 'caramelized';
+    onion.cookProgress = 1.05;
+    onion.caramelizeProgress = 0.8;
+    pan = addItemToVessel(pan, onion);
+    pan.temperatureC = 200;
+    pan = setVesselHeat(pan, 'high');
+
+    // Without fat on high heat, caramelized onion must stay caramelized until burnt
+    pan = stepVessel(pan, 1, 1);
+    expect(pan.items[0].stage).toBe('caramelized');
+    expect(pan.items[0].stage).not.toBe('seared');
+    expect(pan.items[0].stage).not.toBe('golden');
+
+    // Fresh onion on medium heat progresses warming -> translucent -> golden -> seared
+    let medPan = createVessel('pan', 'pan_med_onion', 'Skillet');
+    medPan = setVesselHeat(medPan, 'med');
+    medPan = addItemToVessel(
+      medPan,
+      createItem('yellow_onion', 1, 'sliced', 'o2')
+    );
+
+    const stageOrder: string[] = [];
+    for (let i = 0; i < 70; i++) {
+      medPan = stepVessel(medPan, 2, 1);
+      const st = medPan.items[0].stage;
+      if (stageOrder[stageOrder.length - 1] !== st) {
+        stageOrder.push(st);
+      }
+    }
+    expect(stageOrder).toEqual([
+      'warming',
+      'translucent',
+      'golden',
+      'seared',
+      'burnt',
+    ]);
+  });
+
+  it('burns butter faster and at lower heat than olive oil', () => {
+    // On med_low, butter eventually burns while olive oil never burns
+    let butterMedLow = createVessel('pan', 'p_bml', 'Skillet');
+    butterMedLow = setVesselHeat(butterMedLow, 'med_low');
+    butterMedLow = addItemToVessel(
+      butterMedLow,
+      createItem('butter', 1, 'whole', 'b1')
+    );
+
+    let oilMedLow = createVessel('pan', 'p_oml', 'Skillet');
+    oilMedLow = setVesselHeat(oilMedLow, 'med_low');
+    oilMedLow = addItemToVessel(
+      oilMedLow,
+      createItem('olive_oil', 1, 'whole', 'o1')
+    );
+
+    for (let i = 0; i < 360; i++) {
+      butterMedLow = stepVessel(butterMedLow, 1, 1);
+      oilMedLow = stepVessel(oilMedLow, 1, 1);
+    }
+    expect(butterMedLow.items[0].stage).toBe('burnt');
+    expect(oilMedLow.items[0].stage).toBe('golden');
+    expect(oilMedLow.items[0].burnProgress).toBe(0);
+
+    // On high heat, butter reaches burnt much earlier than olive oil
+    let butterHigh = createVessel('pan', 'p_bh', 'Skillet');
+    butterHigh = setVesselHeat(butterHigh, 'high');
+    butterHigh = addItemToVessel(
+      butterHigh,
+      createItem('butter', 1, 'whole', 'b2')
+    );
+
+    let oilHigh = createVessel('pan', 'p_oh', 'Skillet');
+    oilHigh = setVesselHeat(oilHigh, 'high');
+    oilHigh = addItemToVessel(
+      oilHigh,
+      createItem('olive_oil', 1, 'whole', 'o2')
+    );
+
+    let butterBurnSec = -1;
+    let oilBurnSec = -1;
+    for (let sec = 1; sec <= 220; sec++) {
+      butterHigh = stepVessel(butterHigh, 1, 1);
+      oilHigh = stepVessel(oilHigh, 1, 1);
+      if (butterBurnSec < 0 && butterHigh.items[0].stage === 'burnt') {
+        butterBurnSec = sec;
+      }
+      if (oilBurnSec < 0 && oilHigh.items[0].stage === 'burnt') {
+        oilBurnSec = sec;
+      }
+    }
+    expect(butterBurnSec).toBeGreaterThan(0);
+    expect(oilBurnSec).toBeGreaterThan(butterBurnSec);
+  });
+
+  it('requires meaningful non-burnt liquid for pasta and handles oven temps and burntLevel updates', () => {
+    // 1 tbsp lemon (15g) is not enough liquid to boil pasta
+    let dryishPan = createVessel('pan', 'p_lem', 'Skillet');
+    dryishPan = setVesselHeat(dryishPan, 'med');
+    dryishPan = addItemToVessel(dryishPan, createItem('lemon', 1, 'whole', 'l'));
+    dryishPan = addItemToVessel(dryishPan, createItem('pasta', 1, 'whole', 'p'));
+    for (let i = 0; i < 60; i++) {
+      dryishPan = stepVessel(dryishPan, 1, 2);
+    }
+    const dryPasta = dryishPan.items.find((i) => i.defId === 'pasta')!;
+    expect(dryPasta.stage).not.toBe('al_dente');
+    expect(dryPasta.burnProgress).toBeGreaterThan(0);
+
+    // Burnt chicken stock (stage === 'burnt') does not count as liquid for pasta
+    let burntStockPot = createVessel('pot', 'pot_burnt_stk', 'Stockpot');
+    burntStockPot = setVesselHeat(burntStockPot, 'med');
+    const burntStock = createItem('chicken_stock', 1, 'whole', 'bs');
+    burntStock.stage = 'burnt';
+    burntStock.burnProgress = 1;
+    burntStockPot = addItemToVessel(burntStockPot, burntStock);
+    burntStockPot = addItemToVessel(
+      burntStockPot,
+      createItem('pasta', 1, 'whole', 'p_bs')
+    );
+    for (let i = 0; i < 60; i++) {
+      burntStockPot = stepVessel(burntStockPot, 1, 2);
+    }
+    const dryPastaInBurnt = burntStockPot.items.find((i) => i.defId === 'pasta')!;
+    expect(dryPastaInBurnt.stage).not.toBe('al_dente');
+    expect(dryPastaInBurnt.burnProgress).toBeGreaterThan(0);
+
+    // 1 cup chicken stock (240g) boils pasta warming -> al_dente -> overcooked -> burnt
+    let pot = createVessel('pot', 'pot_pasta', 'Stockpot');
+    pot = setVesselHeat(pot, 'med');
+    pot = addItemToVessel(
+      pot,
+      createItem('chicken_stock', 1, 'whole', 'stock')
+    );
+    pot = addItemToVessel(pot, createItem('pasta', 1, 'whole', 'pasta'));
+
+    const pastaStages = new Set<string>();
+    for (let i = 0; i < 160; i++) {
+      pot = stepVessel(pot, 2, 2);
+      pastaStages.add(pot.items.find((x) => x.defId === 'pasta')!.stage);
+    }
+    expect(pastaStages.has('warming')).toBe(true);
+    expect(pastaStages.has('al_dente')).toBe(true);
+    expect(pastaStages.has('overcooked')).toBe(true);
+    expect(pastaStages.has('burnt')).toBe(true);
+
+    // Oven 300F does not clamp intensity up to 0.35; 400F counts as high heat
+    let oven300 = createVessel('baking_dish', 'ov300', 'Baking Dish');
+    oven300.temperatureC = 149;
+    oven300 = setVesselOvenTemp(oven300, 300);
+    oven300 = addItemToVessel(
+      oven300,
+      createItem('chicken_breast', 1, 'whole', 'c300')
+    );
+    oven300 = stepVessel(oven300, 4, 1);
+    // 4s * 5 baseMult = 20s; intensity 0.25 -> 20 * 0.25 / 480 = 0.010417 (vs 0.01458 at 0.35)
+    expect(oven300.items[0].cookProgress).toBeCloseTo((20 * 0.25) / 480, 4);
+
+    let oven400 = createVessel('baking_dish', 'ov400', 'Baking Dish');
+    oven400.temperatureC = 204;
+    oven400 = setVesselOvenTemp(oven400, 400);
+    const hotButter = createItem('butter', 1, 'whole', 'b400');
+    hotButter.cookProgress = 1.0; // > 0.95 triggers high-heat burn on 400F
+    oven400 = addItemToVessel(oven400, hotButter);
+    oven400 = stepVessel(oven400, 5, 1);
+    expect(oven400.items[0].burnProgress).toBeGreaterThan(0);
+
+    // Already-burnt item updates vessel.burntLevel
+    let burntPan = createVessel('pan', 'p_burnt_lvl', 'Skillet');
+    burntPan = setVesselHeat(burntPan, 'high');
+    burntPan.temperatureC = 220;
+    const preBurnt = createItem('garlic', 1, 'minced', 'gb');
+    preBurnt.stage = 'burnt';
+    preBurnt.burnProgress = 0.5;
+    burntPan = addItemToVessel(burntPan, preBurnt);
+    burntPan = stepVessel(burntPan, 10, 1);
+    expect(burntPan.hasBurntBits).toBe(true);
+    expect(burntPan.burntLevel).toBeGreaterThan(0.5);
+  });
+
+  it('aggregates split pours identically in evaluateDish and critiques overcooked/raw protein, pasta, and egg', () => {
+    const singleStock = createItem('chicken_stock', 1, 'whole', 's_single');
+    singleStock.stage = 'reduced';
+    const pastaSingle = createItem('pasta', 1, 'whole', 'p_single');
+    pastaSingle.stage = 'al_dente';
+    const saltSingle = createItem('kosher_salt', 0.5, 'whole', 'k_single');
+
+    const singleEval = evaluateDish(
+      [singleStock, pastaSingle, saltSingle],
+      false
+    );
+
+    const splitStock = Array.from({ length: 5 }, (_, idx) => {
+      const pour = createItem('chicken_stock', 0.2, 'whole', `s_${idx}`);
+      pour.stage = 'reduced';
+      return pour;
+    });
+    const splitEval = evaluateDish(
+      [...splitStock, pastaSingle, saltSingle],
+      false
+    );
+
+    expect(splitEval.macros).toEqual(singleEval.macros);
+    expect(splitEval.flavor).toEqual(singleEval.flavor);
+    expect(splitEval.score).toBe(singleEval.score);
+    expect(splitEval.ratingLabel).toBe(singleEval.ratingLabel);
+    expect(splitEval.chefNotes).toEqual(singleEval.chefNotes);
+
+    // Stage critiques: overcooked chicken, raw/overcooked pasta, raw egg
+    const overChicken = createItem('chicken_breast', 1, 'whole', 'oc');
+    overChicken.stage = 'overcooked';
+    const rawPasta = createItem('pasta', 1, 'whole', 'rp');
+    rawPasta.stage = 'raw';
+    const rawEgg = createItem('egg', 1, 'whole', 're');
+    rawEgg.stage = 'raw';
+    const salt = createItem('kosher_salt', 0.5, 'whole', 'ks');
+
+    const badEval = evaluateDish([overChicken, rawPasta, rawEgg, salt], false);
+    expect(
+      badEval.chefNotes.some((n) => n.toLowerCase().includes('overcooked'))
+    ).toBe(true);
+    expect(
+      badEval.chefNotes.some((n) => n.toLowerCase().includes('pasta'))
+    ).toBe(true);
+    expect(
+      badEval.chefNotes.some((n) => n.toLowerCase().includes('egg'))
+    ).toBe(true);
+    expect(badEval.score).toBeLessThan(68);
+
+    const overPasta = createItem('pasta', 1, 'whole', 'op');
+    overPasta.stage = 'overcooked';
+    const overPastaEval = evaluateDish([overPasta, salt], false);
+    const alDenteEval = evaluateDish([pastaSingle, salt], false);
+    expect(overPastaEval.score).toBeLessThan(alDenteEval.score);
+    expect(
+      overPastaEval.chefNotes.some((n) => n.toLowerCase().includes('overcooked'))
+    ).toBe(true);
+  });
+
+  it('generates vessel-aware recipes for baking dish / stockpot and lists only seasonings actually present', () => {
+    const chicken = createItem('chicken_breast', 1, 'whole', 'chk');
+    chicken.stage = 'cooked_through';
+    chicken.lastHeatLevel = 'oven_400';
+    const salt = createItem('kosher_salt', 0.5, 'whole', 'slt');
+
+    const ovenLog: ActionLogEntry[] = [
+      {
+        id: '1',
+        simSec: 1,
+        station: 'oven',
+        type: 'add_to_vessel',
+        summary: 'Added Chicken Breast to Baking Dish.',
+        defId: 'chicken_breast',
+        vesselType: 'baking_dish',
+      },
+      {
+        id: '2',
+        simSec: 2,
+        station: 'oven',
+        type: 'set_heat',
+        summary: 'Preheated Oven to 400°F.',
+        vesselType: 'baking_dish',
+        heatLabel: '400°F',
+      },
+    ];
+    const ovenRecipe = generateRealLifeRecipe(ovenLog, [chicken, salt]);
+    const ovenText = ovenRecipe.steps.join(' ').toLowerCase();
+    expect(ovenText).toContain('baking dish');
+    expect(ovenText).toContain('400°f');
+    expect(ovenText).toContain('kosher salt');
+    expect(ovenText).not.toContain('black pepper');
+    expect(ovenText).not.toContain('lemon');
+
+    const pasta = createItem('pasta', 1, 'whole', 'pst');
+    pasta.stage = 'al_dente';
+    const stock = createItem('chicken_stock', 1, 'whole', 'stk');
+    stock.stage = 'reduced';
+
+    const potLog: ActionLogEntry[] = [
+      {
+        id: '3',
+        simSec: 1,
+        station: 'stove',
+        type: 'add_to_vessel',
+        summary: 'Added Chicken Stock to Sage Stockpot.',
+        defId: 'chicken_stock',
+        vesselType: 'pot',
+      },
+      {
+        id: '4',
+        simSec: 2,
+        station: 'stove',
+        type: 'add_to_vessel',
+        summary: 'Added Artisan Pasta to Sage Stockpot.',
+        defId: 'pasta',
+        vesselType: 'pot',
+      },
+    ];
+    const potRecipe = generateRealLifeRecipe(potLog, [pasta, stock]);
+    const potText = potRecipe.steps.join(' ').toLowerCase();
+    expect(potText).toContain('stockpot');
+    expect(potText).not.toContain('kosher salt');
+    expect(potText).not.toContain('black pepper');
+    expect(potText).not.toContain('lemon');
   });
 });

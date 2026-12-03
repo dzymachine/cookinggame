@@ -7,6 +7,7 @@ import {
   DishMacros,
   FlavorProfile,
   HeatLevel,
+  IngredientDef,
   KitchenItem,
   OvenTemp,
   RealLifeRecipe,
@@ -67,6 +68,20 @@ export const OVEN_TEMP_C: Record<OvenTemp, number> = {
   400: 204,
   450: 232,
 };
+
+/**
+ * Main cooking ingredients are tracked with doneness stages and timers while cooking.
+ * Seasonings (salt, pepper, future spices), cooking oils, and lemon juice still affect
+ * heat transfer, emulsion, flavor balance, macros, and exported recipes, but are not
+ * tracked as separate doneness rows during cooking.
+ */
+export function isTrackedCookingIngredient(defId: string): boolean {
+  const def = INGREDIENTS[defId];
+  if (!def) return false;
+  if (def.category === 'seasoning') return false;
+  if (defId === 'olive_oil' || defId === 'lemon') return false;
+  return true;
+}
 
 /**
  * Quick-cooking ingredients (< 3 real-life minutes) run at 1:1 real-time baseline.
@@ -148,21 +163,35 @@ export function setVesselOvenTemp(
   };
 }
 
+export const CUT_COOK_MULT: Record<CutStyle, number> = {
+  whole: 1.0,
+  chunky: 1.12,
+  sliced: 1.25,
+  julienned: 1.3,
+  diced: 1.35,
+  minced: 1.65,
+};
+
 export function stirVessel(vessel: VesselState, amount = 0.22): VesselState {
   if (vessel.items.length === 0) return vessel;
   const safeAmount = Number.isFinite(amount) ? Math.max(0, amount) : 0.22;
   const prevMix = Number.isFinite(vessel.mixProgress) ? vessel.mixProgress : 0;
   const prevCount = Number.isFinite(vessel.stirCount) ? vessel.stirCount : 0;
+  const canPreventBurn =
+    vessel.temperatureC >= 55 &&
+    (vessel.type === 'baking_dish'
+      ? vessel.ovenTemp > 0
+      : vessel.heatLevel !== 'off');
   return {
     ...vessel,
     mixProgress: Math.min(1, Math.max(0, prevMix + safeAmount)),
     stirCount: prevCount + 1,
     items: vessel.items.map((item) =>
-      item.stage === 'burnt'
+      item.stage === 'burnt' || !canPreventBurn
         ? item
         : {
             ...item,
-            burnProgress: Math.max(0, item.burnProgress - 0.14),
+            burnProgress: Math.max(0, item.burnProgress - 0.06),
           }
     ),
   };
@@ -229,26 +258,56 @@ export function stepVessel(
     return vessel;
   }
 
+  const isOff =
+    vessel.type === 'baking_dish'
+      ? vessel.ovenTemp === 0
+      : vessel.heatLevel === 'off';
   const targetTemp =
     vessel.type === 'baking_dish'
       ? OVEN_TEMP_C[vessel.ovenTemp]
       : HEAT_TEMP_C[vessel.heatLevel];
 
-  const tempRate = 1 - Math.exp(-dtRealSec * userTimeScale * 0.45);
+  const tempAlpha = isOff || targetTemp < vessel.temperatureC ? 0.18 : 0.45;
+  const tempRate = 1 - Math.exp(-dtRealSec * userTimeScale * tempAlpha);
+  const heatTempRate = 1 - Math.exp(-dtRealSec * userTimeScale * 0.45);
   const nextTemp = Math.max(
     20,
     vessel.temperatureC + (targetTemp - vessel.temperatureC) * tempRate
   );
-  const intensity = getHeatIntensity(vessel);
-  const heatActive = intensity > 0 && nextTemp >= 55;
+  const dialIntensity = getHeatIntensity(vessel);
+  const carryoverActive = isOff && nextTemp >= 85;
+  const intensity = carryoverActive
+    ? Math.min(1, (nextTemp - 55) / 165)
+    : dialIntensity;
+  const heatActive = carryoverActive || (dialIntensity > 0 && nextTemp >= 55);
 
   const hasFat = vessel.items.some(
     (item) => INGREDIENTS[item.defId]?.isFat && item.stage !== 'burnt'
   );
-  const hasLiquid = vessel.items.some(
-    (item) =>
-      (INGREDIENTS[item.defId]?.isLiquid && !INGREDIENTS[item.defId]?.isFat) ||
-      item.defId === 'tomato'
+  const totalLiquidGrams = vessel.items.reduce((sum, item) => {
+    if (item.stage === 'burnt') return sum;
+    const def = INGREDIENTS[item.defId];
+    if (!def) return sum;
+    if ((def.isLiquid && !def.isFat) || item.defId === 'tomato') {
+      return (
+        sum +
+        (Number.isFinite(item.grams)
+          ? Math.max(0, item.grams)
+          : def.gramsPerUnit)
+      );
+    }
+    return sum;
+  }, 0);
+  const hasLiquid = totalLiquidGrams >= 60;
+
+  const totalGrams = vessel.items.reduce(
+    (sum, item) =>
+      sum + (Number.isFinite(item.grams) ? Math.max(0, item.grams) : 0),
+    0
+  );
+  const massFactor = Math.max(
+    0.55,
+    1 / (1 + Math.max(0, totalGrams - 350) / 1400)
   );
 
   let anyNewBurnt = vessel.hasBurntBits;
@@ -258,20 +317,32 @@ export function stepVessel(
     const def = INGREDIENTS[item.defId];
     if (!def) return item;
 
+    const itemRate = item.temperatureC < nextTemp ? heatTempRate : tempRate;
     const itemTemp = Math.max(
       20,
-      item.temperatureC + (nextTemp - item.temperatureC) * tempRate
+      item.temperatureC + (nextTemp - item.temperatureC) * itemRate
     );
     if (!heatActive) {
       return { ...item, temperatureC: itemTemp };
     }
 
+    // Seasonings and lemon juice are not tracked for cooking stages or burn timers
+    if (def.category === 'seasoning' || def.id === 'lemon') {
+      return {
+        ...item,
+        temperatureC: itemTemp,
+      };
+    }
+
     const baseMult = getBaselineTimeMultiplier(def.idealRealCookSec);
+    const cutMult = CUT_COOK_MULT[item.cutStyle] ?? 1.0;
     const dtSimulatedRealSec = dtRealSec * userTimeScale * baseMult;
+    const dtCook = dtSimulatedRealSec * cutMult * massFactor;
     const nextRealCooked = item.realLifeCookedSec + dtSimulatedRealSec;
 
-    const heatLabel: KitchenItem['lastHeatLevel'] =
-      vessel.type === 'baking_dish'
+    const heatLabel: KitchenItem['lastHeatLevel'] = isOff
+      ? item.lastHeatLevel
+      : vessel.type === 'baking_dish'
         ? `oven_${vessel.ovenTemp}`
         : vessel.heatLevel;
 
@@ -280,74 +351,85 @@ export function stepVessel(
     let burnProg = item.burnProgress;
     let stage: CookStage = item.stage;
 
-    const isLowOrMedLow =
-      vessel.type === 'baking_dish'
+    const isLowOrMedLow = isOff
+      ? nextTemp <= 155
+      : vessel.type === 'baking_dish'
         ? vessel.ovenTemp > 0 && vessel.ovenTemp <= 350
         : vessel.heatLevel === 'low' || vessel.heatLevel === 'med_low';
 
-    const isHighHeat =
-      vessel.type === 'baking_dish'
-        ? vessel.ovenTemp >= 425
+    const isMedLow = isOff
+      ? nextTemp >= 130 && nextTemp <= 155
+      : vessel.type === 'baking_dish'
+        ? vessel.ovenTemp === 350
+        : vessel.heatLevel === 'med_low';
+
+    const isHighHeat = isOff
+      ? nextTemp >= 195
+      : vessel.type === 'baking_dish'
+        ? vessel.ovenTemp >= 400
         : vessel.heatLevel === 'med_high' || vessel.heatLevel === 'high';
 
-    if (def.id === 'kosher_salt') {
-      return {
-        ...item,
-        temperatureC: itemTemp,
-        realLifeCookedSec: nextRealCooked,
-        lastHeatLevel: heatLabel,
-      };
-    }
-
-    cookProg +=
-      (dtSimulatedRealSec * Math.max(0.35, intensity)) / def.idealRealCookSec;
+    cookProg += (dtCook * Math.max(0.2, intensity)) / def.idealRealCookSec;
 
     // Already burnt stays burnt
     if (stage === 'burnt') {
+      const nextBurnProg = Math.min(2, burnProg + dtCook / def.burnWindowSec);
+      anyNewBurnt = true;
+      maxBurn = Math.max(maxBurn, Math.min(1, nextBurnProg));
       return {
         ...item,
         temperatureC: itemTemp,
         cookProgress: cookProg,
-        burnProgress: Math.min(2, burnProg + dtSimulatedRealSec / def.burnWindowSec),
+        burnProgress: nextBurnProg,
         realLifeCookedSec: nextRealCooked,
         lastHeatLevel: heatLabel,
       };
     }
 
     if (def.id === 'butter') {
-      if (itemTemp >= 36 && cookProg < 0.7) {
-        stage = 'melted';
-      } else if (cookProg >= 0.7 && cookProg < 1.35) {
-        stage = 'golden';
+      if (itemTemp >= 36) {
+        stage = cookProg < 0.7 ? 'melted' : 'golden';
       }
-      if (isHighHeat && cookProg > 1.0) {
-        burnProg += (dtSimulatedRealSec * intensity * 1.4) / def.burnWindowSec;
-      } else if (!isLowOrMedLow && cookProg > 1.8) {
-        burnProg += (dtSimulatedRealSec * intensity * 0.5) / def.burnWindowSec;
+      if (isHighHeat && cookProg > 0.95) {
+        burnProg += (dtCook * intensity * 1.4) / def.burnWindowSec;
+      } else if (!isLowOrMedLow && cookProg > 1.25) {
+        burnProg += (dtCook * intensity * 0.85) / def.burnWindowSec;
+      } else if (isMedLow && cookProg > 1.65) {
+        burnProg += (dtCook * intensity * 0.55) / def.burnWindowSec;
+      }
+    } else if (def.id === 'olive_oil') {
+      stage = cookProg < 0.3 ? 'warming' : 'golden';
+      if (isHighHeat && cookProg > 1.55) {
+        burnProg += (dtCook * intensity * 0.75) / def.burnWindowSec;
+      } else if (!isLowOrMedLow && cookProg > 1.85) {
+        burnProg += (dtCook * intensity * 0.45) / def.burnWindowSec;
       }
     } else if (def.id === 'yellow_onion') {
-      if (cookProg < 0.25) {
+      const alreadyCaramelized = stage === 'caramelized';
+      if (!alreadyCaramelized && cookProg < 0.25) {
         stage = 'warming';
-      } else if (cookProg < 0.85) {
+      } else if (!alreadyCaramelized && cookProg < 0.85) {
         stage = 'translucent';
       } else if (isLowOrMedLow && hasFat) {
         // Low/med-low heat + butter/oil -> gentle caramelization path (~18-32 real min)
-        caramProg = Math.min(1.5, caramProg + dtSimulatedRealSec / 900);
-        if (caramProg >= 0.6) {
-          stage = 'caramelized';
-        } else {
-          stage = 'golden';
+        caramProg = Math.min(
+          1.5,
+          caramProg + (dtSimulatedRealSec * massFactor) / 900
+        );
+        if (!alreadyCaramelized) {
+          stage = caramProg >= 0.6 ? 'caramelized' : 'golden';
         }
         if (caramProg >= 1.35) {
-          burnProg += (dtSimulatedRealSec * 0.35) / def.burnWindowSec;
+          burnProg += (dtCook * 0.35) / def.burnWindowSec;
         }
       } else {
         // High heat or dry pan sears and burns instead of true caramelizing
-        stage = cookProg < 1.2 ? 'seared' : 'golden';
+        if (!alreadyCaramelized) {
+          stage = cookProg < 1.15 ? 'golden' : 'seared';
+        }
         const burnMult = isHighHeat ? 1.5 : 0.85;
         if (cookProg > 1.15) {
-          burnProg +=
-            (dtSimulatedRealSec * intensity * burnMult) / def.burnWindowSec;
+          burnProg += (dtCook * intensity * burnMult) / def.burnWindowSec;
         }
       }
     } else if (def.id === 'garlic') {
@@ -356,23 +438,30 @@ export function stepVessel(
       } else if (cookProg < 1.1) {
         stage = 'golden';
       } else {
+        stage = 'golden';
         const garlicBurnMult = isHighHeat ? 2.1 : 0.9;
         burnProg +=
-          (dtSimulatedRealSec * intensity * garlicBurnMult) / def.burnWindowSec;
+          (dtCook * intensity * garlicBurnMult) / def.burnWindowSec;
       }
     } else if (def.id === 'pasta') {
       if (hasLiquid) {
         if (cookProg < 0.85) stage = 'warming';
         else if (cookProg <= 1.3) stage = 'al_dente';
-        else stage = 'overcooked';
+        else {
+          stage = 'overcooked';
+          if (cookProg > 1.85) {
+            burnProg += (dtCook * intensity * 0.8) / def.burnWindowSec;
+          }
+        }
       } else if (cookProg > 0.4) {
-        burnProg += (dtSimulatedRealSec * intensity) / def.burnWindowSec;
+        burnProg += (dtCook * intensity) / def.burnWindowSec;
       }
-    } else if (def.id === 'chicken_stock' || def.id === 'lemon') {
+    } else if (def.id === 'chicken_stock') {
       if (cookProg < 0.3) stage = 'warming';
       else if (cookProg <= 1.25) stage = 'reduced';
       else {
-        burnProg += (dtSimulatedRealSec * intensity * 0.8) / def.burnWindowSec;
+        stage = 'reduced';
+        burnProg += (dtCook * intensity * 0.8) / def.burnWindowSec;
       }
     } else if (def.id === 'chicken_breast' || def.id === 'egg') {
       if (cookProg < 0.3) stage = 'warming';
@@ -380,16 +469,19 @@ export function stepVessel(
       else if (cookProg <= 1.35) stage = 'cooked_through';
       else {
         stage = 'overcooked';
-        burnProg += (dtSimulatedRealSec * intensity * 0.9) / def.burnWindowSec;
+        burnProg += (dtCook * intensity * 0.9) / def.burnWindowSec;
       }
     } else {
-      // Tomato, olive oil, black pepper
+      // Tomato and other caramelizable aromatics
       if (cookProg < 0.3) stage = 'warming';
       else if (cookProg < 0.95) stage = 'golden';
       else if (def.canCaramelize && isLowOrMedLow && cookProg <= 1.65) {
         stage = 'caramelized';
-      } else if (cookProg > 1.35) {
-        burnProg += (dtSimulatedRealSec * intensity * 0.85) / def.burnWindowSec;
+      } else {
+        if (stage !== 'caramelized') stage = 'golden';
+        if (cookProg > 1.35) {
+          burnProg += (dtCook * intensity * 0.85) / def.burnWindowSec;
+        }
       }
     }
 
@@ -763,6 +855,15 @@ export function getTasteNote(vessel: VesselState): string {
   return `Cooking gently at ${Math.round(vessel.temperatureC)}°C. Watch color and aroma cues.`;
 }
 
+interface AggregatedIngredient {
+  def: IngredientDef;
+  totalGrams: number;
+  totalQty: number;
+  stages: Set<CookStage>;
+  onionSweetWeighted: number;
+  tomatoSweetWeighted: number;
+}
+
 export function evaluateDish(
   platedItems: KitchenItem[],
   hadBurntBits: boolean
@@ -785,11 +886,40 @@ export function evaluateDish(
     richness: 0,
   };
 
+  const byDefId = new Map<string, AggregatedIngredient>();
   for (const item of platedItems) {
     const def = INGREDIENTS[item.defId];
     if (!def) continue;
     const safeGrams = Math.max(0, Number.isFinite(item.grams) ? item.grams : 0);
-    const factor = safeGrams / 100;
+    const safeQty = Number.isFinite(item.quantity)
+      ? Math.max(0, item.quantity)
+      : safeGrams / def.gramsPerUnit;
+    const onionSweet =
+      item.stage === 'caramelized' ? 35 : item.stage === 'golden' ? 18 : 6;
+    const tomatoSweet = item.stage === 'caramelized' ? 20 : 10;
+
+    const existing = byDefId.get(item.defId);
+    if (existing) {
+      existing.totalGrams += safeGrams;
+      existing.totalQty += safeQty;
+      existing.stages.add(item.stage);
+      existing.onionSweetWeighted += safeGrams * onionSweet;
+      existing.tomatoSweetWeighted += safeGrams * tomatoSweet;
+    } else {
+      byDefId.set(item.defId, {
+        def,
+        totalGrams: safeGrams,
+        totalQty: safeQty,
+        stages: new Set([item.stage]),
+        onionSweetWeighted: safeGrams * onionSweet,
+        tomatoSweetWeighted: safeGrams * tomatoSweet,
+      });
+    }
+  }
+
+  for (const entry of byDefId.values()) {
+    const { def, totalGrams, totalQty, stages } = entry;
+    const factor = totalGrams / 100;
     macros.calories += def.nutritionPer100g.calories * factor;
     macros.proteinG += def.nutritionPer100g.protein * factor;
     macros.fatG += def.nutritionPer100g.fat * factor;
@@ -797,7 +927,7 @@ export function evaluateDish(
     macros.sugarG += def.nutritionPer100g.sugar * factor;
     macros.sodiumMg += def.nutritionPer100g.sodiumMg * factor;
 
-    if (def.id === 'kosher_salt') flavor.salty += Math.min(40, item.quantity * 18);
+    if (def.id === 'kosher_salt') flavor.salty += Math.min(40, totalQty * 18);
     if (def.id === 'chicken_stock') {
       flavor.savory += 22;
       flavor.salty += 10;
@@ -807,19 +937,20 @@ export function evaluateDish(
     if (def.id === 'yellow_onion') {
       flavor.savory += 12;
       flavor.sweet +=
-        item.stage === 'caramelized' ? 35 : item.stage === 'golden' ? 18 : 6;
+        totalGrams > 0 ? entry.onionSweetWeighted / totalGrams : 6;
     }
     if (def.id === 'tomato') {
       flavor.savory += 16;
       flavor.acid += 18;
-      flavor.sweet += item.stage === 'caramelized' ? 20 : 10;
+      flavor.sweet +=
+        totalGrams > 0 ? entry.tomatoSweetWeighted / totalGrams : 10;
     }
-    if (def.id === 'lemon') flavor.acid += Math.min(40, item.quantity * 18);
+    if (def.id === 'lemon') flavor.acid += Math.min(40, totalQty * 18);
     if (def.id === 'butter' || def.id === 'olive_oil') {
-      flavor.richness += Math.min(35, item.quantity * 14);
+      flavor.richness += Math.min(35, totalQty * 14);
     }
     if (def.id === 'black_pepper') flavor.savory += 8;
-    if (item.stage === 'burnt') flavor.bitter += 35;
+    if (stages.has('burnt')) flavor.bitter += 35;
   }
 
   if (hadBurntBits) {
@@ -840,7 +971,7 @@ export function evaluateDish(
   let score = 68;
   const chefNotes: string[] = [];
 
-  if (platedItems.length === 0) {
+  if (byDefId.size === 0) {
     return {
       macros,
       flavor,
@@ -852,31 +983,40 @@ export function evaluateDish(
     };
   }
 
-  const caramelizedOnions = platedItems.some(
-    (i) => i.defId === 'yellow_onion' && i.stage === 'caramelized'
+  const onionEntry = byDefId.get('yellow_onion');
+  const caramelizedOnions = Boolean(onionEntry?.stages.has('caramelized'));
+  const translucentOnions = Boolean(
+    onionEntry?.stages.has('translucent') || onionEntry?.stages.has('golden')
   );
-  const translucentOnions = platedItems.some(
-    (i) =>
-      i.defId === 'yellow_onion' &&
-      (i.stage === 'translucent' || i.stage === 'golden')
+  const rawOnion = Boolean(onionEntry?.stages.has('raw'));
+
+  const burntEntries = Array.from(byDefId.values()).filter((e) =>
+    e.stages.has('burnt')
   );
-  const rawOnion = platedItems.some(
-    (i) => i.defId === 'yellow_onion' && i.stage === 'raw'
+
+  const chickenEntry = byDefId.get('chicken_breast');
+  const rawChicken = Boolean(
+    chickenEntry?.stages.has('raw') || chickenEntry?.stages.has('warming')
   );
-  const burntItems = platedItems.filter((i) => i.stage === 'burnt');
-  const rawChicken = platedItems.some(
-    (i) =>
-      i.defId === 'chicken_breast' &&
-      (i.stage === 'raw' || i.stage === 'warming')
+  const cookedChicken = Boolean(chickenEntry?.stages.has('cooked_through'));
+  const overcookedChicken = Boolean(chickenEntry?.stages.has('overcooked'));
+
+  const pastaEntry = byDefId.get('pasta');
+  const alDentePasta = Boolean(pastaEntry?.stages.has('al_dente'));
+  const rawPasta = Boolean(
+    pastaEntry?.stages.has('raw') || pastaEntry?.stages.has('warming')
   );
-  const cookedChicken = platedItems.some(
-    (i) => i.defId === 'chicken_breast' && i.stage === 'cooked_through'
+  const overcookedPasta = Boolean(pastaEntry?.stages.has('overcooked'));
+
+  const eggEntry = byDefId.get('egg');
+  const cookedEgg = Boolean(eggEntry?.stages.has('cooked_through'));
+  const rawEgg = Boolean(
+    eggEntry?.stages.has('raw') || eggEntry?.stages.has('warming')
   );
-  const hasSalt = platedItems.some((i) => i.defId === 'kosher_salt');
-  const hasAcid = platedItems.some(
-    (i) => i.defId === 'lemon' || i.defId === 'tomato'
-  );
-  const hasFat = platedItems.some((i) => INGREDIENTS[i.defId]?.isFat);
+
+  const hasSalt = byDefId.has('kosher_salt');
+  const hasAcid = byDefId.has('lemon') || byDefId.has('tomato');
+  const hasFat = Array.from(byDefId.values()).some((e) => e.def.isFat);
 
   if (caramelizedOnions) {
     score += 14;
@@ -903,12 +1043,44 @@ export function evaluateDish(
       'Food safety alert: chicken breast is undercooked! Sear longer until cooked through.'
     );
   }
+  if (overcookedChicken) {
+    score -= 10;
+    chefNotes.push(
+      'Chicken breast is overcooked and a bit dry — pull it right when it cooks through.'
+    );
+  }
 
-  if (burntItems.length > 0 || hadBurntBits) {
-    score -= 18 * Math.max(1, burntItems.length);
-    const names = burntItems
-      .map((b) => INGREDIENTS[b.defId]?.name ?? b.defId)
-      .join(', ');
+  if (alDentePasta) {
+    score += 8;
+    chefNotes.push('Pasta is cooked to tender al dente.');
+  }
+  if (rawPasta) {
+    score -= 16;
+    chefNotes.push(
+      'Pasta is still raw and crunchy — simmer it in stock or liquid until al dente.'
+    );
+  }
+  if (overcookedPasta) {
+    score -= 8;
+    chefNotes.push(
+      'Pasta is overcooked and mushy — pull it earlier at al dente.'
+    );
+  }
+
+  if (cookedEgg) {
+    score += 6;
+    chefNotes.push('Egg is cooked gently until silky and set.');
+  }
+  if (rawEgg) {
+    score -= 16;
+    chefNotes.push(
+      'Egg is still raw and runny — cook a bit longer until the whites set.'
+    );
+  }
+
+  if (burntEntries.length > 0 || hadBurntBits) {
+    score -= 18 * Math.max(1, burntEntries.length);
+    const names = burntEntries.map((b) => b.def.name).join(', ');
     chefNotes.push(
       names
         ? `Burnt ${names} introduced acrid bitterness. Lower the heat or swap to a fresh pan next time.`
@@ -939,7 +1111,7 @@ export function evaluateDish(
     );
   }
 
-  if (platedItems.length >= 4) {
+  if (byDefId.size >= 4) {
     score += 4;
   }
 
@@ -1005,6 +1177,46 @@ export function generateRealLifeRecipe(
     return `${q} ${entry.unit}${plural} ${entry.name}${cutText}`;
   });
 
+  const usedVessels = new Set<VesselType>();
+  let ovenTempLabel: string | undefined;
+  for (const entry of log) {
+    if (entry.type === 'replace_pan') continue;
+    if (entry.vesselType) {
+      if (
+        entry.type !== 'set_heat' ||
+        (entry.heatLabel && entry.heatLabel !== 'Off')
+      ) {
+        usedVessels.add(entry.vesselType);
+      }
+    } else if (entry.station === 'oven') {
+      usedVessels.add('baking_dish');
+    }
+    if (
+      (entry.vesselType === 'baking_dish' || entry.station === 'oven') &&
+      entry.type === 'set_heat' &&
+      entry.heatLabel &&
+      entry.heatLabel !== 'Off'
+    ) {
+      ovenTempLabel = entry.heatLabel;
+    }
+  }
+  if (!ovenTempLabel) {
+    const ovenCooked = platedItems.find(
+      (i) => i.lastHeatLevel?.startsWith('oven_') && i.lastHeatLevel !== 'oven_0'
+    );
+    if (ovenCooked) {
+      usedVessels.add('baking_dish');
+      ovenTempLabel = `${ovenCooked.lastHeatLevel.replace('oven_', '')}°F`;
+    }
+  }
+
+  const usedOven = usedVessels.has('baking_dish');
+  const usedPot = usedVessels.has('pot');
+  const usedPan = usedVessels.has('pan');
+  const ovenOnly = usedOven && !usedPan && !usedPot;
+  const stovetopVesselName = usedPot && !usedPan ? 'stockpot' : 'skillet';
+  const ovenTempText = ovenTempLabel ?? '375°F';
+
   const steps: string[] = [];
   const prepCuts = Array.from(ingTotals.values()).filter((i) => i.cut);
   if (prepCuts.length > 0) {
@@ -1012,6 +1224,10 @@ export function generateRealLifeRecipe(
       .map((i) => `${i.cut} ${i.name.toLowerCase()}`)
       .join(', ');
     steps.push(`Prep your ingredients on a clean board: ${cutList}.`);
+  }
+
+  if (usedOven) {
+    steps.push(`Preheat oven to ${ovenTempText} and prepare a baking dish.`);
   }
 
   const hasCaramelizedOnion = platedItems.some(
@@ -1022,6 +1238,7 @@ export function generateRealLifeRecipe(
       i.defId === 'yellow_onion' &&
       (i.stage === 'translucent' || i.stage === 'golden' || i.stage === 'seared')
   );
+  const hasAnyOnion = platedItems.some((i) => i.defId === 'yellow_onion');
   const hasFat = platedItems.some((i) => INGREDIENTS[i.defId]?.isFat);
 
   if (hasFat) {
@@ -1030,70 +1247,109 @@ export function generateRealLifeRecipe(
       .map((i) => INGREDIENTS[i.defId].name.toLowerCase());
     const uniqueFats = Array.from(new Set(fatNames)).join(' and ');
     steps.push(
-      `Warm ${uniqueFats} in a skillet over medium-low heat until melted and shimmering.`
+      ovenOnly
+        ? `Toss with ${uniqueFats} in the baking dish to coat.`
+        : `Warm ${uniqueFats} in a ${stovetopVesselName} over medium-low heat until melted and shimmering.`
     );
   }
 
   if (hasCaramelizedOnion) {
     steps.push(
-      'Add the yellow onions and cook slowly over low to medium-low heat for 30–35 minutes, stirring occasionally, until deeply golden-brown and caramelized.'
+      ovenOnly
+        ? `Roast the yellow onions in the baking dish at ${ovenTempText} for 30–35 minutes until deeply golden-brown and caramelized.`
+        : `Add the yellow onions to the ${stovetopVesselName} and cook slowly over low to medium-low heat for 30–35 minutes, stirring occasionally, until deeply golden-brown and caramelized.`
     );
   } else if (hasSauteedOnion) {
     steps.push(
-      'Add the yellow onions and sauté over medium heat for 5–7 minutes until translucent and tender.'
+      ovenOnly
+        ? `Bake the yellow onions in the baking dish at ${ovenTempText} for 8–12 minutes until translucent and tender.`
+        : `Add the yellow onions to the ${stovetopVesselName} and sauté over medium heat for 5–7 minutes until translucent and tender.`
     );
+  } else if (hasAnyOnion) {
+    steps.push('Toss in yellow onions lightly before serving.');
   }
 
   const hasGarlic = platedItems.some((i) => i.defId === 'garlic');
   if (hasGarlic) {
     steps.push(
-      'Stir in the garlic and cook gently for 45–60 seconds until fragrant (keep heat moderate so it does not burn).'
+      ovenOnly
+        ? 'Add the garlic to the baking dish and roast briefly until fragrant (watch closely so it does not burn).'
+        : 'Stir in the garlic and cook gently for 45–60 seconds until fragrant (keep heat moderate so it does not burn).'
     );
   }
 
   const hasChicken = platedItems.some((i) => i.defId === 'chicken_breast');
   if (hasChicken) {
     steps.push(
-      'Add chicken breast, sear until golden on both sides, and cook through (about 6–8 minutes total or 165°F internal).'
+      ovenOnly
+        ? `Arrange chicken breast in the baking dish and bake at ${ovenTempText} until golden and cooked through (165°F internal).`
+        : `Add chicken breast to the ${stovetopVesselName}, sear until golden on both sides, and cook through (about 6–8 minutes total or 165°F internal).`
     );
   }
 
   const hasPasta = platedItems.some((i) => i.defId === 'pasta');
   const hasStock = platedItems.some((i) => i.defId === 'chicken_stock');
+  const pastaVesselName = usedPot ? 'stockpot' : stovetopVesselName;
   if (hasPasta) {
     steps.push(
-      hasStock
-        ? 'Simmer pasta in chicken stock for 9–11 minutes until al dente.'
-        : 'Boil pasta in salted water for 9–11 minutes until al dente, then drain and toss with pan ingredients.'
+      ovenOnly
+        ? hasStock
+          ? `Pour chicken stock over the pasta in the baking dish and bake covered at ${ovenTempText} until al dente.`
+          : 'Boil pasta in salted water for 9–11 minutes until al dente, then drain and transfer to the baking dish.'
+        : hasStock
+          ? `Simmer pasta in chicken stock in the ${pastaVesselName} for 9–11 minutes until al dente.`
+          : `Boil pasta in salted water in the ${pastaVesselName} for 9–11 minutes until al dente, then drain and toss with ${usedPot && usedPan ? 'skillet' : 'pan'} ingredients.`
     );
   } else if (hasStock) {
     steps.push(
-      'Pour in chicken stock to deglaze the pan and simmer 3–5 minutes to reduce into a glossy sauce.'
+      ovenOnly
+        ? 'Pour chicken stock into the baking dish around the ingredients to keep them moist and build savory pan juices.'
+        : `Pour in chicken stock to deglaze the ${stovetopVesselName} and simmer 3–5 minutes to reduce into a glossy sauce.`
     );
   }
 
   const hasTomato = platedItems.some((i) => i.defId === 'tomato');
   if (hasTomato) {
-    steps.push('Stir in tomatoes and cook 4–6 minutes until softened and saucy.');
+    steps.push(
+      ovenOnly
+        ? `Nestle tomatoes into the baking dish and roast at ${ovenTempText} until softened and saucy.`
+        : `Stir tomatoes into the ${stovetopVesselName} and cook 4–6 minutes until softened and saucy.`
+    );
   }
 
   const hasEgg = platedItems.some((i) => i.defId === 'egg');
   if (hasEgg) {
     steps.push(
-      'Add egg and cook gently for 2–3 minutes until set to your liking.'
+      ovenOnly
+        ? `Crack egg into the baking dish and bake at ${ovenTempText} for 3–5 minutes until set to your liking.`
+        : `Add egg to the ${stovetopVesselName} and cook gently for 2–3 minutes until set to your liking.`
     );
   }
 
-  const hasSeasoning = platedItems.some(
-    (i) =>
-      i.defId === 'kosher_salt' ||
-      i.defId === 'black_pepper' ||
-      i.defId === 'lemon'
-  );
-  if (hasSeasoning) {
+  if (usedOven && (usedPan || usedPot)) {
     steps.push(
-      'Finish to taste with kosher salt, cracked black pepper, and fresh lemon juice before plating.'
+      `Transfer everything to the baking dish and finish in the ${ovenTempText} oven until heated through.`
     );
+  }
+
+  const seasoningNames: string[] = [];
+  if (platedItems.some((i) => i.defId === 'kosher_salt')) {
+    seasoningNames.push('kosher salt');
+  }
+  if (platedItems.some((i) => i.defId === 'black_pepper')) {
+    seasoningNames.push('cracked black pepper');
+  }
+  if (platedItems.some((i) => i.defId === 'lemon')) {
+    seasoningNames.push('fresh lemon juice');
+  }
+  if (seasoningNames.length > 0) {
+    const formatted =
+      seasoningNames.length === 1
+        ? seasoningNames[0]
+        : seasoningNames.length === 2
+          ? `${seasoningNames[0]} and ${seasoningNames[1]}`
+          : `${seasoningNames[0]}, ${seasoningNames[1]}, and ${seasoningNames[2]}`;
+    steps.push(`Finish to taste with ${formatted} before plating.`);
   }
 
   if (steps.length === 0 && log.length > 0) {

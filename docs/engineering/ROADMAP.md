@@ -16,12 +16,12 @@ How we work:
 - [x] Harden `src/api/client.ts` & `server/db.mjs` error handling and offline scoping
 
 ## Step 2 — Core Cooking Simulation (`src/sim/engine.ts`)
-**Status:** `Pending`  
-- [ ] Add `cutStyle` & `quantity`/thermal mass multipliers
-- [ ] Add carryover cooking when burner turns off on a hot pan
-- [ ] Fix onion stage regression, butter vs. olive oil burn points, pasta liquid/burn, oven temp clamping, stir exploit
-- [ ] Fix `evaluateDish` pour-splitting exploit & wire `ActionLogEntry` into `generateRealLifeRecipe`
-- [ ] Update/extend `src/sim/engine.test.ts` and `verify/check.mjs`
+**Status:** `Done` (Verified 2026-12-03: `npm run build` 0 errors, `npm test` 30/30 passed, `node verify/check.mjs` 176 states / 232 transitions / 0 violations)
+- [x] Add `cutStyle` & `quantity`/thermal mass multipliers
+- [x] Add carryover cooking when burner turns off on a hot pan
+- [x] Fix onion stage regression, butter vs. olive oil burn points, pasta liquid/burn, oven temp clamping, stir exploit
+- [x] Fix `evaluateDish` pour-splitting exploit & wire `ActionLogEntry` into `generateRealLifeRecipe`
+- [x] Update/extend `src/sim/engine.test.ts` and `verify/check.mjs`
 
 ## Step 3 — High-Res 3D Kitchen, Lighting & Post-Processing
 **Status:** `Pending`  
