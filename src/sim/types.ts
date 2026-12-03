@@ -107,6 +107,20 @@ export interface VesselState {
   items: KitchenItem[];
   hasBurntBits: boolean;
   burntLevel: number;
+  /** 0 to 1 = separate raw additions to fully emulsified combined dish */
+  mixProgress: number;
+  /** Total number of stirs performed in this vessel */
+  stirCount: number;
+}
+
+export interface VesselEmulsion {
+  mixProgress: number;
+  hasSauceBase: boolean;
+  sauceColor: string;
+  sauceOpacity: number;
+  sauceGloss: number;
+  viscosity: number;
+  blendLabel: string;
 }
 
 export interface ActionLogEntry {

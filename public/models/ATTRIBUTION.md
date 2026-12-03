@@ -1,11 +1,23 @@
-# 3D Model Attribution
+# 3D Model & PBR Texture Attribution
 
-The realistic photogrammetry 3D food and kitchen models in `public/models/` are sourced from **[Poly Haven](https://polyhaven.com/models/food_kitchen)** under the **[CC0 1.0 Universal (Public Domain)](https://creativecommons.org/publicdomain/zero/1.0/)** license:
+All realistic photogrammetry 3D models (`public/models/`) and PBR kitchen surface textures (`public/textures/`) are **CC0 1.0 Universal (Public Domain)** — free for commercial WebGL / Three.js use with no attribution legally required.
 
-- `yellow_onion` — https://polyhaven.com/a/yellow_onion (CC0 1.0)
-- `lemon` — https://polyhaven.com/a/lemon (CC0 1.0)
-- `wooden_cutting_board` — https://polyhaven.com/a/wooden_cutting_board (CC0 1.0)
-- `wooden_spoon` — https://polyhaven.com/a/wooden_spoon (CC0 1.0)
-- `pot_enamel_01` — https://polyhaven.com/a/pot_enamel_01 (CC0 1.0)
+## Poly Haven 3D Models (CC0 1.0)
+- `yellow_onion` — https://polyhaven.com/a/yellow_onion
+- `lemon` — https://polyhaven.com/a/lemon
+- `wooden_cutting_board` — https://polyhaven.com/a/wooden_cutting_board
+- `wooden_spoon` — https://polyhaven.com/a/wooden_spoon
+- `pot_enamel_01` — https://polyhaven.com/a/pot_enamel_01
+- `electric_stove` — https://polyhaven.com/a/electric_stove
+- `brass_pan_01` — https://polyhaven.com/a/brass_pan_01
+- `potted_plant_04` — https://polyhaven.com/a/potted_plant_04
 
-No attribution is legally required under CC0, and all models are freely usable in WebGL / Three.js applications.
+## Poly Haven PBR Textures (CC0 1.0)
+- `kitchen_wood` (butcher-block countertop) — https://polyhaven.com/a/kitchen_wood
+- `patterned_terracotta_tiling` (French octagon terracotta floor) — https://polyhaven.com/a/patterned_terracotta_tiling
+- `beige_wall_001` (warm plaster upper walls) — https://polyhaven.com/a/beige_wall_001
+
+## ambientCG PBR Textures (CC0 1.0)
+- `Tiles010` (white ceramic subway tile backsplash) — https://ambientcg.com/a/Tiles010
+- `PaintedWood009A` (sage-green painted wood cabinets) — https://ambientcg.com/a/PaintedWood009A
+- `Metal048A` (brushed warm brass hardware & knobs) — https://ambientcg.com/a/Metal048A

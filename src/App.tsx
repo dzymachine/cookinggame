@@ -34,6 +34,7 @@ import {
 } from './sim/types';
 import {
   addItemToVessel,
+  computeVesselEmulsion,
   createItem,
   createVessel,
   evaluateDish,
@@ -110,7 +111,7 @@ export const App: React.FC = () => {
   const [forkParentId, setForkParentId] = useState<string | undefined>(undefined);
 
   const [pan, setPan] = useState<VesselState>(() =>
-    createVessel('pan', 'skillet_1', 'Copper Skillet')
+    createVessel('pan', 'skillet_1', 'Brass Skillet')
   );
   const [pot, setPot] = useState<VesselState>(() =>
     createVessel('pot', 'pot_1', 'Sage Stockpot')
@@ -121,6 +122,12 @@ export const App: React.FC = () => {
 
   const [platedItems, setPlatedItems] = useState<KitchenItem[]>([]);
   const [platedHadBurntBits, setPlatedHadBurntBits] = useState(false);
+  const [platedEmulsion, setPlatedEmulsion] = useState<{
+    sauceColor: string;
+    mixProgress: number;
+    hasSauceBase: boolean;
+  } | null>(null);
+  const lastManualStirLogRef = useRef<number>(0);
 
   const [actionLog, setActionLog] = useState<ActionLogEntry[]>([]);
   const simSecRef = useRef(0);
@@ -470,9 +477,27 @@ export const App: React.FC = () => {
       recordLog({
         station: 'stove',
         type: 'stir',
-        summary: `Stirred ${vessel === 'pan' ? 'Copper Skillet' : 'Sage Stockpot'} with wooden spoon.`,
+        summary: `Stirred ${vessel === 'pan' ? 'Brass Skillet' : 'Sage Stockpot'} with wooden spoon.`,
         vesselType: vessel,
       });
+    },
+    [recordLog]
+  );
+
+  const handleManualStir = useCallback(
+    (amount: number) => {
+      setPan((p) => stirVessel(p, amount));
+      kitchenAudio.playStir();
+      const now = performance.now();
+      if (now - lastManualStirLogRef.current > 3000) {
+        lastManualStirLogRef.current = now;
+        recordLog({
+          station: 'stove',
+          type: 'stir',
+          summary: 'Stirred Brass Skillet by hand with wooden spoon.',
+          vesselType: 'pan',
+        });
+      }
     },
     [recordLog]
   );
@@ -505,10 +530,22 @@ export const App: React.FC = () => {
       if (source.hasBurntBits) {
         setPlatedHadBurntBits(true);
       }
+      const emul = computeVesselEmulsion(source);
+      if (emul.mixProgress > 0.05 || emul.hasSauceBase) {
+        setPlatedEmulsion({
+          sauceColor: emul.sauceColor,
+          mixProgress: emul.mixProgress,
+          hasSauceBase: emul.hasSauceBase,
+        });
+      }
 
-      if (vesselType === 'pan') setPan((p) => ({ ...p, items: [] }));
-      else if (vesselType === 'pot') setPot((p) => ({ ...p, items: [] }));
-      else setOven((o) => ({ ...o, items: [] }));
+      if (vesselType === 'pan') {
+        setPan((p) => ({ ...p, items: [], mixProgress: 0, stirCount: 0 }));
+      } else if (vesselType === 'pot') {
+        setPot((p) => ({ ...p, items: [], mixProgress: 0, stirCount: 0 }));
+      } else {
+        setOven((o) => ({ ...o, items: [], mixProgress: 0, stirCount: 0 }));
+      }
 
       setStation('plating');
       setFeelPulse((p) => p + 1);
@@ -679,6 +716,7 @@ export const App: React.FC = () => {
     }
     setPlatedItems([]);
     setPlatedHadBurntBits(false);
+    setPlatedEmulsion(null);
     setForkParentId(undefined);
     setActionLog([]);
     simSecRef.current = 0;
@@ -692,6 +730,7 @@ export const App: React.FC = () => {
       setScreen('creative');
       setPlatedItems([]);
       setPlatedHadBurntBits(false);
+      setPlatedEmulsion(null);
       setForkParentId(recipe.id);
       setPan((p) => replaceVessel(setVesselHeat(p, 'off')));
       setPot((p) => replaceVessel(setVesselHeat(p, 'off')));
@@ -765,6 +804,9 @@ export const App: React.FC = () => {
         timeScale,
         basketCount: basket.length,
         panItems: pan.items.map((i) => ({ id: i.defId, stage: i.stage })),
+        panMixProgress: Number(pan.mixProgress.toFixed(3)),
+        panStirCount: pan.stirCount,
+        panBlendLabel: computeVesselEmulsion(pan).blendLabel,
         potItems: pot.items.map((i) => ({ id: i.defId, stage: i.stage })),
         ovenItems: oven.items.map((i) => ({ id: i.defId, stage: i.stage })),
         platedCount: platedItems.length,
@@ -806,7 +848,7 @@ export const App: React.FC = () => {
     usingDb,
     timeScale,
     basket.length,
-    pan.items,
+    pan,
     pot.items,
     oven.items,
     platedItems.length,
@@ -827,9 +869,9 @@ export const App: React.FC = () => {
           basket={basket}
           onSelectPrep={setActivePrepId}
           pan={pan}
-
           oven={oven}
           platedItems={platedItems}
+          platedEmulsion={platedEmulsion}
           beforeCut={beforeCut}
           onBladeContact={() => kitchenAudio.playChop()}
           chopPulse={chopPulse}
@@ -849,6 +891,7 @@ export const App: React.FC = () => {
           onClickPantryItem={screen === 'creative' ? handleAddDiscrete : undefined}
           onClickCuttingBoard={handleClick3DCuttingBoard}
           onClickSkillet={handleClick3DSkillet}
+          onManualStir={handleManualStir}
           onClickBurnerKnob={handleClick3DBurnerKnob}
           onClickOven={handleClick3DOven}
           onClickPlate={handleClick3DPlate}

@@ -38,3 +38,14 @@ ts	id	event	commit	hash	note	result
 2026-12-02T18:16:01Z	waived-src-scene-realisticmodels-tsx	waive	8b87f10		3D GLTF model loader, procedural knife blade geometry, and pantry/prep visual animations; all simulation logic in src/sim/engine.ts remains exhaustively verified.	waived
 2026-12-02T18:16:01Z	waived-src-scene-chefblade-tsx	waive	8b87f10		3D GLTF model loader, procedural knife blade geometry, and pantry/prep visual animations; all simulation logic in src/sim/engine.ts remains exhaustively verified.	waived
 2026-12-02T18:16:01Z	waived-src-scene-ingredientstations-tsx	waive	8b87f10		3D GLTF model loader, procedural knife blade geometry, and pantry/prep visual animations; all simulation logic in src/sim/engine.ts remains exhaustively verified.	waived
+2026-12-02T23:55:20Z	time-scale-and-guards	run	d2fd8e4	315895847097dc53	exit 0, 0.1 s	holds
+2026-12-02T23:55:21Z	caramelize-vs-high-burn	run	d2fd8e4	315895847097dc53	exit 0, 0.1 s	holds
+2026-12-02T23:55:21Z	replace-clears-burnt-bits	run	d2fd8e4	315895847097dc53	exit 0, 0.1 s	holds
+2026-12-02T23:55:21Z	macros-score-and-recipe	run	d2fd8e4	315895847097dc53	exit 0, 0.1 s	holds
+2026-12-02T23:55:32Z	time-scale-and-guards	sync	d2fd8e4	315895847097dc53	Reviewed src/sim/engine.ts diff: added mixProgress/stirCount/computeVesselEmulsion without altering time-scale guards; exhaustive check passed.	holds
+2026-12-02T23:55:33Z	caramelize-vs-high-burn	sync	d2fd8e4	315895847097dc53	Reviewed src/sim/engine.ts diff: added emulsion blending without altering caramelization or high-heat burn rules; exhaustive check passed.	holds
+2026-12-02T23:55:33Z	replace-clears-burnt-bits	sync	d2fd8e4	315895847097dc53	Reviewed src/sim/engine.ts diff: replaceVessel also resets mixProgress/stirCount alongside burnt bits; exhaustive check passed.	holds
+2026-12-02T23:55:33Z	macros-score-and-recipe	sync	d2fd8e4	315895847097dc53	Reviewed src/sim/engine.ts diff: added computeVesselEmulsion without altering nutrition macros, scoring, or recipe generation; exhaustive check passed.	holds
+2026-12-02T23:55:33Z	waived-src-scene-kitchenmaterials-ts	waive	d2fd8e4		CC0 PBR texture loader and material factory for Warm French Bistro kitchen visuals; no simulation state rules.	waived
+2026-12-02T23:55:33Z	waived-src-scene-bistrorange3d-tsx	waive	d2fd8e4		3D GLTF stove wrapper animating range dials and oven door visually; stove heat/temp rules are verified in src/sim/engine.ts.	waived
+2026-12-02T23:55:33Z	waived-src-scene-skilletstirsystem-tsx	waive	d2fd8e4		3D visual stirring wake animation, floating wooden spoon rig, and pointer drag glue; stirVessel and emulsion math live in src/sim/engine.ts and are tested in src/sim/engine.test.ts.	waived

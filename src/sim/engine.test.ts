@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   addItemToVessel,
+  computeVesselEmulsion,
   createItem,
   createVessel,
   evaluateDish,
@@ -9,6 +10,7 @@ import {
   replaceVessel,
   setVesselHeat,
   stepVessel,
+  stirVessel,
 } from './engine';
 
 describe('Cooking simulation engine', () => {
@@ -91,5 +93,115 @@ describe('Cooking simulation engine', () => {
     expect(
       real.steps.some((s) => s.toLowerCase().includes('30–35 minutes'))
     ).toBe(true);
+  });
+
+  it('raises mixProgress and stirCount on stirVessel, preserves burn-protection, and resets on replaceVessel', () => {
+    let pan = createVessel('pan', 'pan_stir', 'Skillet');
+    expect(pan.mixProgress).toBe(0);
+    expect(pan.stirCount).toBe(0);
+
+    // Stirring an empty vessel is a no-op
+    const emptyStir = stirVessel(pan);
+    expect(emptyStir.mixProgress).toBe(0);
+    expect(emptyStir.stirCount).toBe(0);
+
+    const onion = createItem('yellow_onion', 1, 'diced', 'o');
+    onion.burnProgress = 0.3;
+    pan = addItemToVessel(pan, onion);
+    pan = addItemToVessel(pan, createItem('butter', 2, 'whole', 'b'));
+
+    // Default stir amount (0.22) + burn protection (-0.14)
+    pan = stirVessel(pan);
+    expect(pan.stirCount).toBe(1);
+    expect(pan.mixProgress).toBeCloseTo(0.22, 4);
+    expect(pan.items[0].burnProgress).toBeCloseTo(0.16, 4);
+
+    // Custom manual drag stir amount (0.08)
+    pan = stirVessel(pan, 0.08);
+    expect(pan.stirCount).toBe(2);
+    expect(pan.mixProgress).toBeCloseTo(0.3, 4);
+    expect(pan.items[0].burnProgress).toBeCloseTo(0.02, 4);
+
+    // Clamps mixProgress at 1 and burnProgress at 0
+    for (let i = 0; i < 6; i++) {
+      pan = stirVessel(pan);
+    }
+    expect(pan.stirCount).toBe(8);
+    expect(pan.mixProgress).toBe(1);
+    expect(pan.items[0].burnProgress).toBe(0);
+
+    // Replacing vessel clears mixProgress and stirCount
+    const fresh = replaceVessel(pan);
+    expect(fresh.mixProgress).toBe(0);
+    expect(fresh.stirCount).toBe(0);
+    expect(fresh.items).toHaveLength(0);
+  });
+
+  it('computes evolving emulsion color, gloss, opacity, viscosity, and blendLabel as ingredients combine', () => {
+    // Empty and raw dry pans have no sauce base
+    const empty = createVessel('pan', 'pan_e', 'Skillet');
+    const emptyEmulsion = computeVesselEmulsion(empty);
+    expect(emptyEmulsion.hasSauceBase).toBe(false);
+    expect(emptyEmulsion.sauceOpacity).toBe(0);
+    expect(emptyEmulsion.blendLabel).toBe('Separate');
+
+    let dryPan = createVessel('pan', 'pan_dry', 'Skillet');
+    dryPan = addItemToVessel(dryPan, createItem('yellow_onion', 1, 'diced', 'o'));
+    dryPan = addItemToVessel(dryPan, createItem('tomato', 1, 'diced', 't'));
+    expect(computeVesselEmulsion(dryPan).hasSauceBase).toBe(false);
+
+    // Melted butter + caramelized onion + softened tomato evolves across stirs
+    let pan = createVessel('pan', 'pan_emul', 'Skillet');
+    const butter = createItem('butter', 2, 'whole', 'b');
+    butter.stage = 'melted';
+    const onion = createItem('yellow_onion', 1, 'diced', 'o');
+    onion.stage = 'caramelized';
+    onion.caramelizeProgress = 0.85;
+    const tomato = createItem('tomato', 1, 'diced', 't');
+    tomato.stage = 'golden';
+    tomato.cookProgress = 0.7;
+
+    pan = addItemToVessel(pan, butter);
+    pan = addItemToVessel(pan, onion);
+    pan = addItemToVessel(pan, tomato);
+
+    const e0 = computeVesselEmulsion(pan);
+    expect(e0.hasSauceBase).toBe(true);
+    expect(e0.blendLabel).toBe('Separate');
+    expect(e0.sauceColor).toMatch(/^#[0-9a-f]{6}$/);
+
+    pan = stirVessel(pan); // 0.22
+    const e1 = computeVesselEmulsion(pan);
+    expect(e1.blendLabel).toBe('Coating');
+
+    pan = stirVessel(pan); // 0.44
+    const e2 = computeVesselEmulsion(pan);
+    expect(e2.blendLabel).toBe('Blending');
+
+    pan = stirVessel(pan); // 0.66
+    const e3 = computeVesselEmulsion(pan);
+    expect(e3.blendLabel).toBe('Glossy Glaze');
+
+    pan = stirVessel(pan); // 0.88
+    const e4 = computeVesselEmulsion(pan);
+    expect(e4.blendLabel).toBe('Rich Emulsion');
+
+    // Gloss & opacity rise as elements emulsify, and color shifts richer/deeper
+    expect(e4.sauceOpacity).toBeGreaterThan(e0.sauceOpacity);
+    expect(e4.sauceOpacity).toBeLessThanOrEqual(0.92);
+    expect(e4.sauceGloss).toBeGreaterThan(e0.sauceGloss);
+    expect(e4.sauceGloss).toBeLessThanOrEqual(0.95);
+    expect(e4.sauceGloss).toBeGreaterThanOrEqual(0.3);
+    expect(e4.sauceColor).not.toBe(e0.sauceColor);
+
+    // Viscosity: butter + tomato + caramelized onion is thicker than thin stock/oil
+    let brothyPan = createVessel('pan', 'pan_broth', 'Skillet');
+    brothyPan = addItemToVessel(brothyPan, createItem('chicken_stock', 1, 'whole', 's'));
+    brothyPan = addItemToVessel(brothyPan, createItem('olive_oil', 1, 'whole', 'oil'));
+    const brothEmulsion = computeVesselEmulsion(brothyPan);
+    expect(brothEmulsion.hasSauceBase).toBe(true);
+    expect(brothEmulsion.viscosity).toBeGreaterThanOrEqual(0.2);
+    expect(brothEmulsion.viscosity).toBeLessThan(e4.viscosity);
+    expect(e4.viscosity).toBeLessThanOrEqual(1.0);
   });
 });

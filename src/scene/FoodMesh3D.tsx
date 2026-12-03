@@ -1,19 +1,22 @@
-import React, { useLayoutEffect, useRef } from 'react';
+import React, { useLayoutEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { getItemVisualColor } from '../sim/engine';
 import { KitchenItem } from '../sim/types';
 import { RealisticModel } from './RealisticModels';
 
-interface FoodMesh3DProps {
+export interface FoodMesh3DProps {
   item: KitchenItem;
   position?: [number, number, number];
   scale?: number;
   inVessel?: boolean;
   cutContactTime?: number;
+  glazeColor?: string;
+  glazeStrength?: number;
+  slump?: number;
 }
 
-function seededOffset(seed: string, idx: number, spread: number): [number, number, number] {
+export function seededOffset(seed: string, idx: number, spread: number): [number, number, number] {
   let h = 2166136261;
   const str = `${seed}_${idx}`;
   for (let i = 0; i < str.length; i++) {
@@ -27,9 +30,9 @@ function seededOffset(seed: string, idx: number, spread: number): [number, numbe
   return [Math.cos(angle) * dist, 0, Math.sin(angle) * dist];
 }
 
-const pieceCounts = { whole: 1, minced: 18, diced: 12, julienned: 10, sliced: 6, chunky: 6 };
+export const PIECE_COUNTS = { whole: 1, minced: 18, diced: 12, julienned: 10, sliced: 6, chunky: 6 } as const;
 
-function PieceGeometry({ defId, cutStyle }: Pick<KitchenItem, 'defId' | 'cutStyle'>) {
+export function PieceGeometry({ defId, cutStyle }: Pick<KitchenItem, 'defId' | 'cutStyle'>) {
   if (defId === 'pasta') return <cylinderGeometry args={[0.022, 0.022, 0.11, 10, 1, true]} />;
   if (defId === 'kosher_salt' || defId === 'black_pepper') return <octahedronGeometry args={[0.011]} />;
   if (defId === 'chicken_breast') {
@@ -53,12 +56,26 @@ function PieceGeometry({ defId, cutStyle }: Pick<KitchenItem, 'defId' | 'cutStyl
   return <boxGeometry args={[0.02, 0.015, 0.02]} />;
 }
 
-function FoodPieces({ item, inVessel, seasoning, cutContactTime, children }: {
-  item: KitchenItem; inVessel: boolean; seasoning: boolean; cutContactTime: number; children: React.ReactNode;
+function FoodPieces({
+  item,
+  inVessel,
+  seasoning,
+  cutContactTime,
+  slumpY,
+  slumpXZ,
+  children,
+}: {
+  item: KitchenItem;
+  inVessel: boolean;
+  seasoning: boolean;
+  cutContactTime: number;
+  slumpY: number;
+  slumpXZ: number;
+  children: React.ReactNode;
 }) {
   const mesh = useRef<THREE.InstancedMesh>(null);
   const { id, defId, cutStyle } = item;
-  const count = seasoning ? 16 : defId === 'pasta' ? 8 : pieceCounts[cutStyle];
+  const count = seasoning ? 16 : defId === 'pasta' ? 8 : PIECE_COUNTS[cutStyle];
   const layout = useRef<Float32Array>(new Float32Array(0));
   const stamp = useRef(-Infinity);
   const animating = useRef(false);
@@ -95,12 +112,15 @@ function FoodPieces({ item, inVessel, seasoning, cutContactTime, children }: {
     const spread = seasoning ? (inVessel ? 0.26 : 0.16) : (inVessel ? 0.24 : 0.18);
     for (let i = 0; i < count; i++) {
       const [x, , z] = seededOffset(id, i, spread);
-      const height = seasoning ? 0.048 : pasta ? 0.027 : cutStyle === 'minced' ? 0.013 : 0.026;
-      transform.position.set(x, height + (i % 3) * 0.004, z);
+      const baseHeight = seasoning ? 0.048 : pasta ? 0.027 : cutStyle === 'minced' ? 0.013 : 0.026;
+      const height = seasoning ? baseHeight : baseHeight * (0.65 + 0.35 * slumpY);
+      transform.position.set(x, height + (i % 3) * 0.004 * slumpY, z);
       transform.position.toArray(layout.current, i * 3);
       transform.rotation.order = 'YXZ';
       transform.rotation.set(pasta || onionSlice ? Math.PI * 0.49 : 0, i * 1.37, (i % 3 - 1) * 0.07);
-      transform.scale.set(0.86 + (i % 5) * 0.06, 1, 0.92 + (i % 4) * 0.06);
+      const sy = seasoning ? 1 : slumpY;
+      const sxz = seasoning ? 1 : slumpXZ;
+      transform.scale.set((0.86 + (i % 5) * 0.06) * sxz, sy, (0.92 + (i % 4) * 0.06) * sxz);
       transform.updateMatrix();
       batch.setMatrixAt(i, transform.matrix);
       batch.setColorAt(i, tint.setScalar(0.83 + (i % 6) * 0.034));
@@ -108,7 +128,7 @@ function FoodPieces({ item, inVessel, seasoning, cutContactTime, children }: {
     batch.instanceMatrix.needsUpdate = true;
     if (batch.instanceColor) batch.instanceColor.needsUpdate = true;
     batch.computeBoundingSphere();
-  }, [id, defId, cutStyle, inVessel, seasoning, count]);
+  }, [id, defId, cutStyle, inVessel, seasoning, count, slumpY, slumpXZ]);
 
   useLayoutEffect(() => {
     stamp.current = cutContactTime;
@@ -129,22 +149,66 @@ export const FoodMesh3D: React.FC<FoodMesh3DProps> = ({
   scale = 1,
   inVessel = false,
   cutContactTime = -Infinity,
+  glazeColor,
+  glazeStrength = 0,
+  slump = 0,
 }) => {
-  const color = getItemVisualColor(item);
+  const baseColor = getItemVisualColor(item);
   const isTranslucent = item.stage === 'translucent';
   const isCaramel = item.stage === 'caramelized';
   const isBurnt = item.stage === 'burnt';
   const isMelted = item.stage === 'melted' || item.stage === 'golden';
+  const isSoftAromatic =
+    item.defId === 'yellow_onion' ||
+    item.defId === 'tomato' ||
+    item.defId === 'garlic';
 
-  const roughness = isBurnt
+  const safeGlaze =
+    glazeColor && !isBurnt ? Math.max(0, Math.min(1, glazeStrength)) : 0;
+  const safeSlump = isSoftAromatic ? Math.max(0, Math.min(1, slump)) : 0;
+  const slumpY = 1 - safeSlump * 0.32;
+  const slumpXZ = 1 + safeSlump * 0.08;
+  const wholeScale: [number, number, number] = [
+    scale * slumpXZ,
+    scale * slumpY,
+    scale * slumpXZ,
+  ];
+
+  const color = useMemo(() => {
+    if (!glazeColor || safeGlaze <= 0.001) return baseColor;
+    const mixed = new THREE.Color(baseColor).lerp(
+      new THREE.Color(glazeColor),
+      safeGlaze
+    );
+    return `#${mixed.getHexString()}`;
+  }, [baseColor, glazeColor, safeGlaze]);
+
+  const liquidColor = useMemo(() => {
+    if (!glazeColor || safeGlaze <= 0.001) return baseColor;
+    const mixed = new THREE.Color(baseColor).lerp(
+      new THREE.Color(glazeColor),
+      Math.min(1, safeGlaze * 1.8)
+    );
+    return `#${mixed.getHexString()}`;
+  }, [baseColor, glazeColor, safeGlaze]);
+
+  const baseRoughness = isBurnt
     ? 0.96
     : isCaramel
       ? 0.2
       : isTranslucent
         ? 0.28
         : 0.55;
+  const roughness =
+    safeGlaze > 0.001 && !isBurnt
+      ? Math.max(0.16, baseRoughness - safeGlaze * 0.62)
+      : baseRoughness;
 
-  const clearcoat = isCaramel ? 0.85 : isTranslucent ? 0.5 : 0.15;
+  const baseClearcoat = isCaramel ? 0.85 : isTranslucent ? 0.5 : 0.15;
+  const clearcoat =
+    safeGlaze > 0.001 && !isBurnt
+      ? Math.min(0.85, Math.max(baseClearcoat, baseClearcoat + safeGlaze * 1.65))
+      : baseClearcoat;
 
   // 1. LIQUIDS (Olive oil, chicken stock, lemon juice)
   if (item.defId === 'olive_oil' || item.defId === 'chicken_stock' || item.defId === 'lemon') {
@@ -155,12 +219,12 @@ export const FoodMesh3D: React.FC<FoodMesh3DProps> = ({
         <mesh position={[0, 0.006, 0]} receiveShadow>
           <cylinderGeometry args={[radius, radius * 0.96, 0.008, 20]} />
           <meshPhysicalMaterial
-            color={color}
+            color={liquidColor}
             roughness={0.1}
             metalness={0}
             clearcoat={0.95}
             transparent
-            opacity={opacity}
+            opacity={Math.min(0.9, opacity + safeGlaze * 0.25)}
           />
         </mesh>
       </group>
@@ -171,10 +235,21 @@ export const FoodMesh3D: React.FC<FoodMesh3DProps> = ({
   if (isSeasoning || item.defId === 'pasta' || item.cutStyle !== 'whole') {
     return (
       <group position={position} scale={scale}>
-        <FoodPieces item={item} inVessel={inVessel} seasoning={isSeasoning} cutContactTime={cutContactTime}>
-          <meshPhysicalMaterial color={color} roughness={isSeasoning ? 0.6 : roughness}
-            clearcoat={isSeasoning ? 0 : clearcoat} transparent={isTranslucent}
-            opacity={isTranslucent ? 0.78 : 1} />
+        <FoodPieces
+          item={item}
+          inVessel={inVessel}
+          seasoning={isSeasoning}
+          cutContactTime={cutContactTime}
+          slumpY={slumpY}
+          slumpXZ={slumpXZ}
+        >
+          <meshPhysicalMaterial
+            color={isSeasoning ? baseColor : color}
+            roughness={isSeasoning ? 0.6 : roughness}
+            clearcoat={isSeasoning ? 0 : clearcoat}
+            transparent={isTranslucent}
+            opacity={isTranslucent ? 0.78 : 1}
+          />
         </FoodPieces>
       </group>
     );
@@ -188,11 +263,11 @@ export const FoodMesh3D: React.FC<FoodMesh3DProps> = ({
           <mesh position={[0, 0.005, 0]} receiveShadow>
             <cylinderGeometry args={[0.29, 0.3, 0.007, 20]} />
             <meshPhysicalMaterial
-              color={color}
+              color={liquidColor}
               roughness={isBurnt ? 0.85 : 0.12}
               clearcoat={isBurnt ? 0.1 : 0.95}
               transparent
-              opacity={0.68}
+              opacity={Math.min(0.9, 0.68 + safeGlaze * 0.25)}
             />
           </mesh>
         </group>
@@ -217,8 +292,8 @@ export const FoodMesh3D: React.FC<FoodMesh3DProps> = ({
             <cylinderGeometry args={[0.17, 0.19, 0.022, 16]} />
             <meshPhysicalMaterial
               color={isBurnt ? '#2e2217' : '#fffdf5'}
-              roughness={0.25}
-              clearcoat={0.5}
+              roughness={Math.min(0.25, roughness)}
+              clearcoat={Math.max(0.5, clearcoat)}
             />
           </mesh>
           <mesh position={[0.02, 0.042, -0.01]} castShadow>
@@ -275,7 +350,7 @@ export const FoodMesh3D: React.FC<FoodMesh3DProps> = ({
 
   // 7. YELLOW ONION (Realistic CC0 Poly Haven photogrammetry hero with cook tinting)
   if (item.defId === 'yellow_onion') {
-    const tintStrength =
+    const baseTintStrength =
       item.stage === 'burnt'
         ? 0.85
         : item.stage === 'caramelized'
@@ -283,13 +358,17 @@ export const FoodMesh3D: React.FC<FoodMesh3DProps> = ({
           : item.stage === 'raw'
             ? 0
             : 0.28;
+    const tintStrength = isBurnt
+      ? 0.85
+      : Math.min(0.85, Math.max(baseTintStrength, safeGlaze * 1.15));
     const fallbackOnion = (
       <>
         <mesh position={[0, 0.11, 0]} scale={[1.05, 0.92, 1.05]} castShadow receiveShadow>
           <dodecahedronGeometry args={[0.125, 1]} />
           <meshPhysicalMaterial
-            color={item.stage === 'raw' ? '#d9a45b' : color}
-            roughness={0.58}
+            color={item.stage === 'raw' && safeGlaze <= 0.001 ? '#d9a45b' : color}
+            roughness={roughness}
+            clearcoat={clearcoat}
           />
         </mesh>
         <mesh position={[0, 0.22, 0]} castShadow>
@@ -299,13 +378,15 @@ export const FoodMesh3D: React.FC<FoodMesh3DProps> = ({
       </>
     );
     return (
-      <group position={position} scale={scale}>
+      <group position={position} scale={wholeScale}>
         <RealisticModel
           model="yellow_onion"
           targetHeight={0.21}
           tintColor={color}
           tintStrength={tintStrength}
-          roughnessOverride={item.stage === 'raw' ? undefined : roughness}
+          roughnessOverride={
+            item.stage === 'raw' && safeGlaze <= 0.001 ? undefined : roughness
+          }
           fallback={fallbackOnion}
         />
       </group>
@@ -315,10 +396,14 @@ export const FoodMesh3D: React.FC<FoodMesh3DProps> = ({
   // 8. ROMA TOMATO (Plump crimson berry + green star calyx OR diced/sliced!)
   if (item.defId === 'tomato') {
     return (
-      <group position={position} scale={scale}>
+      <group position={position} scale={wholeScale}>
         <mesh position={[0, 0.1, 0]} scale={[0.92, 1.12, 0.92]} castShadow receiveShadow>
           <dodecahedronGeometry args={[0.105, 1]} />
-          <meshPhysicalMaterial color={color} roughness={0.28} clearcoat={0.65} />
+          <meshPhysicalMaterial
+            color={color}
+            roughness={Math.min(0.28, roughness)}
+            clearcoat={Math.max(0.65, clearcoat)}
+          />
         </mesh>
         <mesh position={[0, 0.21, 0]} castShadow>
           <coneGeometry args={[0.045, 0.035, 5]} />
@@ -329,11 +414,15 @@ export const FoodMesh3D: React.FC<FoodMesh3DProps> = ({
   }
 
   return (
-    <group position={position} scale={scale}>
+    <group position={position} scale={wholeScale}>
       {[[-0.04, 0.02], [0.04, 0.02], [0, -0.04]].map(([x, z], i) => (
         <mesh key={i} position={[x, 0.055, z]} scale={[0.85, 1.25, 0.85]} castShadow receiveShadow>
           <dodecahedronGeometry args={[0.05, 1]} />
-          <meshPhysicalMaterial color={color} roughness={roughness} />
+          <meshPhysicalMaterial
+            color={color}
+            roughness={roughness}
+            clearcoat={clearcoat}
+          />
         </mesh>
       ))}
     </group>

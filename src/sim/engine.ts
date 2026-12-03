@@ -11,6 +11,7 @@ import {
   OvenTemp,
   RealLifeRecipe,
   TimeScale,
+  VesselEmulsion,
   VesselState,
   VesselType,
 } from './types';
@@ -112,6 +113,8 @@ export function createVessel(
     items: [],
     hasBurntBits: false,
     burntLevel: 0,
+    mixProgress: 0,
+    stirCount: 0,
   };
 }
 
@@ -145,10 +148,15 @@ export function setVesselOvenTemp(
   };
 }
 
-export function stirVessel(vessel: VesselState): VesselState {
+export function stirVessel(vessel: VesselState, amount = 0.22): VesselState {
   if (vessel.items.length === 0) return vessel;
+  const safeAmount = Number.isFinite(amount) ? Math.max(0, amount) : 0.22;
+  const prevMix = Number.isFinite(vessel.mixProgress) ? vessel.mixProgress : 0;
+  const prevCount = Number.isFinite(vessel.stirCount) ? vessel.stirCount : 0;
   return {
     ...vessel,
+    mixProgress: Math.min(1, Math.max(0, prevMix + safeAmount)),
+    stirCount: prevCount + 1,
     items: vessel.items.map((item) =>
       item.stage === 'burnt'
         ? item
@@ -167,6 +175,8 @@ export function replaceVessel(vessel: VesselState): VesselState {
     hasBurntBits: false,
     burntLevel: 0,
     temperatureC: 22,
+    mixProgress: 0,
+    stirCount: 0,
   };
 }
 
@@ -414,6 +424,290 @@ export function getItemVisualColor(item: KitchenItem): string {
     return def.cookedColor;
   }
   return def.baseColor;
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean.padEnd(6, '0').slice(0, 6);
+  const num = parseInt(full, 16);
+  if (Number.isNaN(num)) return [217, 164, 65];
+  return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const toByte = (v: number) =>
+    Math.max(0, Math.min(255, Math.round(v)))
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toByte(r)}${toByte(g)}${toByte(b)}`;
+}
+
+function blendHex(a: string, b: string, t: number): string {
+  const clamped = Math.max(0, Math.min(1, t));
+  const [ar, ag, ab] = hexToRgb(a);
+  const [br, bg, bb] = hexToRgb(b);
+  return rgbToHex(
+    ar + (br - ar) * clamped,
+    ag + (bg - ag) * clamped,
+    ab + (bb - ab) * clamped
+  );
+}
+
+export function computeVesselEmulsion(vessel: VesselState): VesselEmulsion {
+  const mixProgress = Math.max(
+    0,
+    Math.min(1, Number.isFinite(vessel.mixProgress) ? vessel.mixProgress : 0)
+  );
+
+  if (vessel.items.length === 0) {
+    return {
+      mixProgress,
+      hasSauceBase: false,
+      sauceColor: '#d9a441',
+      sauceOpacity: 0,
+      sauceGloss: 0.3,
+      viscosity: 0.3,
+      blendLabel: 'Separate',
+    };
+  }
+
+  let hasFat = false;
+  let hasLiquid = false;
+  let hasSoftenedTomato = false;
+  let hasCaramelizedOnion = false;
+
+  let fatGrams = 0;
+  let nonFatLiquidGrams = 0;
+  let softenedTomatoGrams = 0;
+  let caramelizedOnionGrams = 0;
+
+  let colorR = 0;
+  let colorG = 0;
+  let colorB = 0;
+  let colorWeightSum = 0;
+
+  let fallbackR = 0;
+  let fallbackG = 0;
+  let fallbackB = 0;
+  let fallbackWeightSum = 0;
+
+  let viscSum = 0;
+  let viscWeightSum = 0;
+
+  for (const item of vessel.items) {
+    const def = INGREDIENTS[item.defId];
+    if (!def) continue;
+
+    const grams = Math.max(0.1, Number.isFinite(item.grams) ? item.grams : def.gramsPerUnit);
+    const visualColor = getItemVisualColor(item);
+    const [r, g, b] = hexToRgb(visualColor);
+
+    fallbackR += r * grams;
+    fallbackG += g * grams;
+    fallbackB += b * grams;
+    fallbackWeightSum += grams;
+
+    const isFat = Boolean(def.isFat);
+    const isLiquid = Boolean(def.isLiquid);
+    const isSoftTomato =
+      item.defId === 'tomato' &&
+      (item.stage !== 'raw' || item.cookProgress >= 0.25);
+    const isCaramelOnion =
+      item.defId === 'yellow_onion' &&
+      (item.stage === 'caramelized' || item.caramelizeProgress >= 0.5);
+    const isCookedAromatic =
+      def.category === 'aromatic' &&
+      (item.stage !== 'raw' || item.cookProgress >= 0.25);
+
+    if (isFat) {
+      hasFat = true;
+      fatGrams += grams;
+    }
+    if (isLiquid) {
+      hasLiquid = true;
+      if (!isFat) {
+        nonFatLiquidGrams += grams;
+      }
+    }
+    if (isSoftTomato) {
+      hasSoftenedTomato = true;
+      softenedTomatoGrams += grams;
+    }
+    if (isCaramelOnion) {
+      hasCaramelizedOnion = true;
+      caramelizedOnionGrams += grams;
+    }
+
+    // Weight color contributions by grams and mixProgress so butter/oil start bright,
+    // then deepen smoothly into golden onion-butter or rich amber/ruby glaze as aromatics meld.
+    let cWeight = 0;
+    let itemColor = visualColor;
+    if (item.defId === 'butter') {
+      // Freshly melted butter stays sunny-gold before browning into beurre noisette
+      if (item.stage === 'melted') {
+        itemColor = blendHex(def.baseColor, def.cookedColor, 0.45);
+      }
+      cWeight = grams * 2.2;
+    } else if (item.defId === 'olive_oil') {
+      cWeight = grams * 1.8;
+    } else if (item.defId === 'chicken_stock') {
+      cWeight = Math.min(grams, 260) * 0.65;
+    } else if (item.defId === 'lemon') {
+      cWeight = grams * 1.2;
+    } else if (item.defId === 'tomato') {
+      if (isSoftTomato) {
+        cWeight = grams * (0.16 + mixProgress * 1.45);
+      } else if (mixProgress > 0.05) {
+        cWeight = grams * mixProgress * 0.45;
+      }
+    } else if (item.defId === 'yellow_onion') {
+      if (isCaramelOnion) {
+        cWeight = grams * (0.14 + mixProgress * 1.3);
+      } else if (isCookedAromatic) {
+        // Golden / translucent onion warms the butter subtly as it stirs
+        itemColor =
+          item.stage === 'translucent'
+            ? blendHex(def.cookedColor, def.caramelColor ?? '#8d4b1e', 0.22)
+            : item.stage === 'golden' || item.stage === 'seared'
+              ? blendHex(def.cookedColor, def.caramelColor ?? '#8d4b1e', 0.48)
+              : visualColor;
+        cWeight = grams * (0.06 + mixProgress * 0.78);
+      }
+    } else if (item.defId === 'garlic' && isCookedAromatic) {
+      cWeight = grams * (0.25 + mixProgress * 1.6);
+    } else if (item.defId === 'black_pepper' && mixProgress > 0.1) {
+      cWeight = grams * mixProgress * 0.7;
+    }
+
+    if (cWeight > 0) {
+      const [ir, ig, ib] = hexToRgb(itemColor);
+      colorR += ir * cWeight;
+      colorG += ig * cWeight;
+      colorB += ib * cWeight;
+      colorWeightSum += cWeight;
+    }
+
+    // Viscosity weighting: thicker with butter, tomato, caramelized onions; thinner with stock/oil/lemon.
+    let itemVisc = 0;
+    let vWeight = 0;
+    if (item.defId === 'butter') {
+      itemVisc = 0.78;
+      vWeight = grams * 2.0;
+    } else if (item.defId === 'tomato' && (isSoftTomato || mixProgress > 0.15)) {
+      itemVisc = item.stage === 'caramelized' ? 0.92 : 0.84;
+      vWeight = grams * (isSoftTomato ? 1.1 : 0.45);
+    } else if (item.defId === 'yellow_onion' && (isCaramelOnion || isCookedAromatic)) {
+      itemVisc = isCaramelOnion ? 0.94 : 0.68;
+      vWeight = grams * (isCaramelOnion ? 1.15 : 0.45);
+    } else if (item.defId === 'chicken_stock') {
+      itemVisc = item.stage === 'reduced' ? 0.48 : 0.24;
+      vWeight = Math.min(grams, 200) * 0.9;
+    } else if (item.defId === 'olive_oil') {
+      itemVisc = 0.34;
+      vWeight = grams * 1.6;
+    } else if (item.defId === 'lemon') {
+      itemVisc = 0.2;
+      vWeight = grams * 1.2;
+    }
+
+    if (vWeight > 0) {
+      viscSum += itemVisc * vWeight;
+      viscWeightSum += vWeight;
+    }
+  }
+
+  const hasSauceBase =
+    hasFat || hasLiquid || hasSoftenedTomato || hasCaramelizedOnion;
+
+  let sauceColor = '#d9a441';
+  if (colorWeightSum > 0) {
+    sauceColor = rgbToHex(
+      colorR / colorWeightSum,
+      colorG / colorWeightSum,
+      colorB / colorWeightSum
+    );
+  } else if (fallbackWeightSum > 0) {
+    sauceColor = rgbToHex(
+      fallbackR / fallbackWeightSum,
+      fallbackG / fallbackWeightSum,
+      fallbackB / fallbackWeightSum
+    );
+  }
+
+  // Deepen glaze slightly into a luscious reduced sheen as emulsion reaches high mixProgress
+  if (hasSauceBase && mixProgress > 0.25 && !vessel.hasBurntBits) {
+    const enrichTarget = hasSoftenedTomato
+      ? '#9e2e1d'
+      : hasCaramelizedOnion
+        ? '#8c491c'
+        : '#c98e32';
+    sauceColor = blendHex(sauceColor, enrichTarget, (mixProgress - 0.25) * 0.18);
+  }
+
+  if (vessel.hasBurntBits) {
+    sauceColor = blendHex(
+      sauceColor,
+      '#281a14',
+      Math.min(0.65, 0.22 + vessel.burntLevel * 0.4)
+    );
+  }
+
+  let sauceOpacity = 0;
+  if (hasSauceBase) {
+    const effectiveVolume =
+      fatGrams * 2.4 +
+      nonFatLiquidGrams * 0.85 +
+      softenedTomatoGrams * (0.45 + 0.55 * mixProgress) +
+      caramelizedOnionGrams * (0.35 + 0.55 * mixProgress);
+    const volumeFactor = Math.min(1, effectiveVolume / 120);
+    sauceOpacity = Math.max(
+      0.14,
+      Math.min(0.92, 0.22 + volumeFactor * 0.34 + mixProgress * 0.36)
+    );
+  }
+
+  const rawGloss =
+    0.3 +
+    (hasSauceBase ? 0.18 : 0) +
+    (hasFat ? 0.18 : 0) +
+    (hasLiquid ? 0.08 : 0) +
+    mixProgress * (hasSauceBase ? 0.24 : 0.12) -
+    (vessel.hasBurntBits ? vessel.burntLevel * 0.35 : 0);
+  const sauceGloss = Math.max(0.3, Math.min(0.95, Number(rawGloss.toFixed(3))));
+
+  const baseVisc = viscWeightSum > 0 ? viscSum / viscWeightSum : 0.55;
+  const emulsionThickening = hasSauceBase ? mixProgress * 0.08 : 0;
+  const viscosity = Math.max(
+    0.2,
+    Math.min(1.0, Number((baseVisc + emulsionThickening).toFixed(3)))
+  );
+
+  let blendLabel = 'Separate';
+  if (mixProgress >= 0.88 && hasSauceBase) {
+    blendLabel = 'Rich Emulsion';
+  } else if (mixProgress >= 0.65) {
+    blendLabel = 'Glossy Glaze';
+  } else if (mixProgress >= 0.38) {
+    blendLabel = 'Blending';
+  } else if (mixProgress >= 0.15) {
+    blendLabel = 'Coating';
+  }
+
+  return {
+    mixProgress,
+    hasSauceBase,
+    sauceColor,
+    sauceOpacity: Number(sauceOpacity.toFixed(3)),
+    sauceGloss,
+    viscosity,
+    blendLabel,
+  };
 }
 
 export function getTasteNote(vessel: VesselState): string {

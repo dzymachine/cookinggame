@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { INGREDIENTS } from '../sim/ingredients';
 import {
+  computeVesselEmulsion,
   formatSimTime,
   getTasteNote,
   HEAT_LABELS,
@@ -71,6 +72,8 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({
     mode === 'oven' ? 'oven' : 'pan';
 
   const tasteNote = getTasteNote(vessel);
+  const emulsion = computeVesselEmulsion(vessel);
+  const blendPct = Math.round(emulsion.mixProgress * 100);
 
   return (
     <div className="station-panel">
@@ -88,7 +91,7 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({
       </div>
 
       {mode === 'stove' && (
-        <div className="section-label"><Flame size={14} /> Copper Skillet ({pan.items.length})</div>
+        <div className="section-label"><Flame size={14} /> Brass Skillet ({pan.items.length})</div>
       )}
 
       {/* Heat / Oven Dial */}
@@ -144,6 +147,34 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({
             <strong>Burnt bits detected!</strong> Keep cooking to include charred
             flavor in the recipe, or swap for a fresh {vessel.name.toLowerCase()}.
           </div>
+        </div>
+      )}
+
+      {/* Live Dish Blend & Emulsion Meter (Stove Skillet) */}
+      {mode === 'stove' && vessel.items.length > 0 && (
+        <div className="blend-meter-box" id="dish-blend-meter">
+          <div className="blend-meter-top">
+            <span className="blend-label-pill">
+              <span
+                className="blend-swatch"
+                style={{ backgroundColor: emulsion.sauceColor }}
+              />
+              Dish Blend: {emulsion.blendLabel}
+            </span>
+            <span className="mono-mini">{blendPct}%</span>
+          </div>
+          <div className="blend-track">
+            <div
+              className="blend-fill"
+              style={{
+                width: `${blendPct}%`,
+                backgroundColor: emulsion.sauceColor,
+              }}
+            />
+          </div>
+          <span className="blend-hint">
+            Drag inside the skillet to stir by hand, or click Stir to fold &amp; glaze.
+          </span>
         </div>
       )}
 
