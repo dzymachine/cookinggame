@@ -90,6 +90,7 @@ export interface KitchenStoreState {
   beforeCut: KitchenItem | null;
   chopSeq: number;
   stirSeq: number;
+  tossSeq: number;
   feelSeq: number;
   pourState: PourState | null;
   condimentAnimRequest: CondimentAnimRequest | null;
@@ -118,6 +119,7 @@ export interface KitchenStoreState {
   cycleOvenTemp: () => void;
   stir: (vessel: StoveVesselId) => void;
   stirFrom3D: (amount: number, vessel?: StoveVesselId) => void;
+  tossSkillet: (vessel?: StoveVesselId) => void;
   pourCommit: (
     target: VesselType | PourTarget,
     defId: string,
@@ -132,6 +134,7 @@ export interface KitchenStoreState {
 
 const MANUAL_STIR_LOG_COOLDOWN_MS = 3000;
 let lastManualStirLogAt = -Infinity;
+let lastTossLogAt = -Infinity;
 let condimentAnimSeq = 1;
 let condimentClearTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -142,6 +145,78 @@ const STOVE_CLICK_AMOUNTS: Record<StoveCondimentId, number> = {
   kosher_salt: 0.5,
   black_pepper: 0.5,
 };
+
+export function computePlatedSauceRadius(
+  items: KitchenItem[],
+  mixProgress: number,
+  vesselTempC: number
+): number {
+  let fluidWeight = 0;
+  for (const item of items) {
+    if (item.defId === 'butter') {
+      const meltScale = item.stage === 'raw' && vesselTempC < 36 ? 0.35 : 1;
+      fluidWeight += item.grams * 2.2 * meltScale;
+    } else if (item.defId === 'olive_oil') {
+      fluidWeight += item.grams * 2.0;
+    } else if (item.defId === 'chicken_stock' || item.defId === 'lemon') {
+      fluidWeight += item.grams * 0.8;
+    } else if (
+      item.defId === 'tomato' &&
+      (item.stage !== 'raw' || item.cookProgress >= 0.25)
+    ) {
+      fluidWeight += item.grams * (0.4 + mixProgress * 0.6);
+    } else if (
+      item.defId === 'yellow_onion' &&
+      (item.stage === 'caramelized' || item.caramelizeProgress >= 0.5)
+    ) {
+      fluidWeight += item.grams * (0.3 + mixProgress * 0.55);
+    }
+  }
+  const vol = Math.min(1, fluidWeight / 95);
+  return Math.min(
+    0.23,
+    Math.max(0.14, 0.145 + vol * 0.048 + mixProgress * 0.022)
+  );
+}
+
+function recomputePlatedEmulsion(
+  platedItems: KitchenItem[],
+  prevEmulsion: PlatedEmulsion | null,
+  hadBurntBits: boolean
+): PlatedEmulsion | null {
+  if (platedItems.length === 0) return null;
+
+  const virtualVessel = createVessel('pan', 'plate', 'Plate');
+  virtualVessel.items = platedItems;
+  virtualVessel.mixProgress = prevEmulsion?.mixProgress ?? 0;
+  virtualVessel.hasBurntBits = hadBurntBits;
+  virtualVessel.burntLevel = hadBurntBits ? 0.5 : 0;
+  virtualVessel.temperatureC = prevEmulsion?.vesselTempC ?? 90;
+
+  const emul = computeVesselEmulsion(virtualVessel);
+  if (emul.mixProgress <= 0.01 && !emul.hasSauceBase) {
+    return prevEmulsion;
+  }
+
+  const computedRadius = computePlatedSauceRadius(
+    platedItems,
+    emul.mixProgress,
+    virtualVessel.temperatureC
+  );
+  return {
+    sauceColor: emul.sauceColor,
+    sauceOpacity: emul.sauceOpacity,
+    sauceGloss: emul.sauceGloss,
+    sauceRadius: Math.min(
+      0.23,
+      Math.max(prevEmulsion?.sauceRadius ?? 0, computedRadius)
+    ),
+    sauceRotationY: prevEmulsion?.sauceRotationY ?? 0,
+    mixProgress: emul.mixProgress,
+    hasSauceBase: emul.hasSauceBase,
+    vesselTempC: virtualVessel.temperatureC,
+  };
+}
 
 function createInitialVessels(): KitchenVessels {
   return {
@@ -251,6 +326,7 @@ export const useKitchenStore = create<KitchenStoreState>()(
     beforeCut: null,
     chopSeq: 0,
     stirSeq: 0,
+    tossSeq: 0,
     feelSeq: 0,
     pourState: null,
     condimentAnimRequest: null,
@@ -461,19 +537,27 @@ export const useKitchenStore = create<KitchenStoreState>()(
       const def = INGREDIENTS[item.defId];
       if (!def) return;
 
-      set((prev) => ({
-        basket: removed.basket,
-        activePrepId: removed.activePrepId,
-        platedItems: [...prev.platedItems, item],
-        station: 'plating',
-        feelSeq: prev.feelSeq + 1,
-        actionLog: appendLog(prev.actionLog, prev.simSec, {
+      set((prev) => {
+        const nextPlatedItems = [...prev.platedItems, item];
+        return {
+          basket: removed.basket,
+          activePrepId: removed.activePrepId,
+          platedItems: nextPlatedItems,
+          platedEmulsion: recomputePlatedEmulsion(
+            nextPlatedItems,
+            prev.platedEmulsion,
+            prev.platedHadBurntBits
+          ),
           station: 'plating',
-          type: 'plate',
-          summary: `Plated raw ${def.name}.`,
-          defId: item.defId,
-        }),
-      }));
+          feelSeq: prev.feelSeq + 1,
+          actionLog: appendLog(prev.actionLog, prev.simSec, {
+            station: 'plating',
+            type: 'plate',
+            summary: `Plated raw ${def.name}.`,
+            defId: item.defId,
+          }),
+        };
+      });
       kitchenAudio.playPlateChime();
     },
 
@@ -604,6 +688,38 @@ export const useKitchenStore = create<KitchenStoreState>()(
       kitchenAudio.playStir();
     },
 
+    tossSkillet: (vessel = 'pan') => {
+      const state = get();
+      if (state.vessels[vessel].items.length === 0) return;
+
+      const now = nowMs();
+      const shouldLog = now - lastTossLogAt > MANUAL_STIR_LOG_COOLDOWN_MS;
+      if (shouldLog) {
+        lastTossLogAt = now;
+      }
+
+      const vesselName = getVesselName(vessel);
+      set((prev) => ({
+        vessels: {
+          ...prev.vessels,
+          [vessel]: stirVessel(prev.vessels[vessel], 0.16),
+        },
+        tossSeq: prev.tossSeq + 1,
+        feelSeq: prev.feelSeq + 1,
+        ...(shouldLog
+          ? {
+              actionLog: appendLog(prev.actionLog, prev.simSec, {
+                station: 'stove',
+                type: 'stir',
+                summary: `Tossed ${vesselName} to flip and mix ingredients.`,
+                vesselType: vessel,
+              }),
+            }
+          : {}),
+      }));
+      kitchenAudio.playStir();
+    },
+
     pourCommit: (target, defId, amount) => {
       const def = INGREDIENTS[defId];
       if (!def || !Number.isFinite(amount) || amount <= 0) return;
@@ -620,16 +736,24 @@ export const useKitchenStore = create<KitchenStoreState>()(
             : 'stove';
 
       if (target === 'plating') {
-        set((prev) => ({
-          platedItems: [...prev.platedItems, item],
-          actionLog: appendLog(prev.actionLog, prev.simSec, {
-            station: logStation,
-            type: 'add_to_vessel',
-            summary: `${def.unitType === 'sprinkle' ? 'Sprinkled' : 'Poured'} ${amount} ${def.unitLabel} ${def.name} into ${targetName}.`,
-            defId,
-            quantity: amount,
-          }),
-        }));
+        set((prev) => {
+          const nextPlatedItems = [...prev.platedItems, item];
+          return {
+            platedItems: nextPlatedItems,
+            platedEmulsion: recomputePlatedEmulsion(
+              nextPlatedItems,
+              prev.platedEmulsion,
+              prev.platedHadBurntBits
+            ),
+            actionLog: appendLog(prev.actionLog, prev.simSec, {
+              station: logStation,
+              type: 'add_to_vessel',
+              summary: `${def.unitType === 'sprinkle' ? 'Sprinkled' : 'Poured'} ${amount} ${def.unitLabel} ${def.name} into ${targetName}.`,
+              defId,
+              quantity: amount,
+            }),
+          };
+        });
       } else {
         const key = getVesselKey(target);
         const nextVessels: KitchenVessels = {

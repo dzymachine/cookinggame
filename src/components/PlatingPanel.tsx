@@ -25,6 +25,70 @@ const AVAILABLE_TAGS = [
   'Experimental',
 ];
 
+const GROUPED_SEASONING_IDS = new Set(['kosher_salt', 'black_pepper']);
+
+interface PlatedPillEntry {
+  key: string;
+  label: string;
+}
+
+/**
+ * Collapses duplicate salt/pepper additions into a single pill showing count and total amount
+ * while preserving the order of first appearance on the plate.
+ */
+export function buildPlatedComponentPills(platedItems: KitchenItem[]): PlatedPillEntry[] {
+  const pills: PlatedPillEntry[] = [];
+  const grouped = new Map<
+    string,
+    { index: number; name: string; unitLabel: string; count: number; totalQty: number }
+  >();
+
+  for (const item of platedItems) {
+    const def = INGREDIENTS[item.defId];
+    const name = def?.name ?? item.defId;
+    if (GROUPED_SEASONING_IDS.has(item.defId)) {
+      const qty = Number.isFinite(item.quantity) ? Math.max(0, item.quantity) : 0;
+      const existing = grouped.get(item.defId);
+      if (existing) {
+        existing.count += 1;
+        existing.totalQty += qty;
+        const totalRounded = Number(existing.totalQty.toFixed(2));
+        const unitSuffix = existing.unitLabel ? ` ${existing.unitLabel}` : '';
+        pills[existing.index] = {
+          key: `seasoning_${item.defId}`,
+          label: `${existing.name} ×${existing.count} · ${totalRounded}${unitSuffix}`,
+        };
+      } else {
+        const unitLabel = def?.unitLabel ?? '';
+        const totalRounded = Number(qty.toFixed(2));
+        const unitSuffix = unitLabel ? ` ${unitLabel}` : '';
+        const index = pills.length;
+        grouped.set(item.defId, {
+          index,
+          name,
+          unitLabel,
+          count: 1,
+          totalQty: qty,
+        });
+        pills.push({
+          key: `seasoning_${item.defId}`,
+          label: `${name} · ${totalRounded}${unitSuffix}`,
+        });
+      }
+      continue;
+    }
+
+    pills.push({
+      key: item.id,
+      label: isTrackedCookingIngredient(item.defId)
+        ? `${name} · ${STAGE_LABELS[item.stage]}`
+        : name,
+    });
+  }
+
+  return pills;
+}
+
 export const PlatingPanel: React.FC<PlatingPanelProps> = ({
   platedItems,
   evaluation,
@@ -172,16 +236,11 @@ export const PlatingPanel: React.FC<PlatingPanelProps> = ({
 
           {/* Components summary */}
           <div className="plated-pills">
-            {platedItems.map((i) => {
-              const name = INGREDIENTS[i.defId]?.name ?? i.defId;
-              return (
-                <span key={i.id} className="plated-pill">
-                  {isTrackedCookingIngredient(i.defId)
-                    ? `${name} · ${STAGE_LABELS[i.stage]}`
-                    : name}
-                </span>
-              );
-            })}
+            {buildPlatedComponentPills(platedItems).map((pill) => (
+              <span key={pill.key} className="plated-pill">
+                {pill.label}
+              </span>
+            ))}
           </div>
 
           {/* Save Form */}

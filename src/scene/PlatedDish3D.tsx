@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { computeVesselEmulsion, createVessel, getItemVisualColor } from '../sim/engine';
 import { KitchenItem, VesselEmulsion } from '../sim/types';
 import { SkilletPieceSnapshot } from '../store/skilletSnapshot';
-import { useKitchenStore } from '../store/useKitchenStore';
+import { computePlatedSauceRadius, useKitchenStore } from '../store/useKitchenStore';
 import { FoodMesh3D, PIECE_COUNTS, PieceGeometry, seededOffset } from './FoodMesh3D';
 import {
   buildSwirlTexture,
@@ -286,30 +286,21 @@ export const PlatedDish3D: React.FC = () => {
   }, [platedItems, platedEmulsion?.mixProgress, platedHadBurntBits, vesselTempC]);
 
   const sauceRadius = useMemo(() => {
-    if (platedEmulsion?.sauceRadius && platedEmulsion.sauceRadius > 0) {
-      return THREE.MathUtils.clamp(platedEmulsion.sauceRadius, 0.14, 0.23);
+    if (!emulsion.hasSauceBase) {
+      return platedEmulsion?.sauceRadius && platedEmulsion.sauceRadius > 0
+        ? THREE.MathUtils.clamp(platedEmulsion.sauceRadius, 0.14, 0.23)
+        : 0.14;
     }
-    if (!emulsion.hasSauceBase) return 0.14;
-    let fluidWeight = 0;
-    for (const item of platedItems) {
-      if (item.defId === 'butter') {
-        const meltScale = item.stage === 'raw' && vesselTempC < 36 ? 0.35 : 1;
-        fluidWeight += item.grams * 2.2 * meltScale;
-      } else if (item.defId === 'olive_oil') {
-        fluidWeight += item.grams * 2.0;
-      } else if (item.defId === 'chicken_stock' || item.defId === 'lemon') {
-        fluidWeight += item.grams * 0.8;
-      } else if (item.defId === 'tomato' && (item.stage !== 'raw' || item.cookProgress >= 0.25)) {
-        fluidWeight += item.grams * (0.4 + emulsion.mixProgress * 0.6);
-      } else if (
-        item.defId === 'yellow_onion' &&
-        (item.stage === 'caramelized' || item.caramelizeProgress >= 0.5)
-      ) {
-        fluidWeight += item.grams * (0.3 + emulsion.mixProgress * 0.55);
-      }
-    }
-    const vol = Math.min(1, fluidWeight / 95);
-    return THREE.MathUtils.clamp(0.145 + vol * 0.048 + emulsion.mixProgress * 0.022, 0.14, 0.22);
+    const computed = computePlatedSauceRadius(
+      platedItems,
+      emulsion.mixProgress,
+      vesselTempC
+    );
+    return THREE.MathUtils.clamp(
+      Math.max(platedEmulsion?.sauceRadius ?? 0, computed),
+      0.14,
+      0.23
+    );
   }, [platedEmulsion?.sauceRadius, emulsion, platedItems, vesselTempC]);
 
   const renderMetas = useMemo<PlatedItemMeta[]>(() => {

@@ -38,3 +38,9 @@ A living log of architectural decisions, Three.js/R3F gotchas, and repo-specific
 ## Step 3 Learnings (2026-12-03)
 - **Screenshot capture with `EffectComposer`:** When `<EffectComposer>` is active, `gl.render` alone bypasses post-processing; render through `composerRef.current.render()` before `toDataURL()` so screenshots preserve AgX tone mapping, AO, and Bloom.
 - **Module-level texture caching on mood switch:** Disposing only `MeshStandardMaterial`s while keeping `THREE.Texture` instances cached in a `Map` eliminates re-fetching/re-decoding 20 1K JPEGs on every lighting mood toggle.
+
+---
+
+## Step 4 Learnings (2026-12-03)
+- **Hybrid Rapier + kinematic spoon stirring:** Using `@react-three/rapier` (`1.5.0`) `<Physics>` inside `<Suspense>` for 3D drops and sauté pan tosses—while keeping the spoon kinematic/analytical (`useBeforePhysicsStep` soft velocity coupling, no rigid spoon collider) and pausing `<Physics>` once settled—gives realistic 3D arcs without explosive tunneling.
+- **Pointer capture for 3D drags & hold buttons:** Both `SkilletStirSystem` and `HoldPourButton` need `setPointerCapture` + `window` `pointerup`/`pointercancel` listeners (and unmount cleanup in `HoldPourButton`) so fast mouse movement never drops drags or leaves pour VFX stuck.

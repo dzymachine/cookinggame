@@ -4,6 +4,13 @@ import { useUiStore } from './useUiStore';
 import { EMPTY_USER_STATS, useLibraryStore } from './useLibraryStore';
 import { useKitchenStore } from './useKitchenStore';
 import { registerSkilletSnapshotProvider } from './skilletSnapshot';
+import {
+  computeBowlLift,
+  computeButterMeltScale,
+  computeWholeBowlLift,
+  isMeltedButter,
+} from '../scene/SkilletStirSystem';
+import { buildPlatedComponentPills } from '../components/PlatingPanel';
 
 function createMemoryStorage() {
   const store = new Map<string, string>();
@@ -68,6 +75,7 @@ function resetStores() {
     beforeCut: null,
     chopSeq: 0,
     stirSeq: 0,
+    tossSeq: 0,
     feelSeq: 0,
     pourState: null,
     condimentAnimRequest: null,
@@ -477,5 +485,112 @@ describe('Zustand stores', () => {
     k.toggleBasketItem('butter');
     expect(useKitchenStore.getState().basket).toHaveLength(0);
     expect(useKitchenStore.getState().activePrepId).toBeNull();
+  });
+
+  it('triggers tossSkillet / tossSeq only when pan has items and smoothly computes butter melt & bowlLift', () => {
+    const k = useKitchenStore.getState();
+    // Empty pan should ignore tossSkillet
+    k.tossSkillet('pan');
+    expect(useKitchenStore.getState().tossSeq).toBe(0);
+
+    // Add item and toss -> increments tossSeq, feelSeq, mixProgress, stirCount
+    const onion = createItem('yellow_onion', 1, 'diced', 'toss_onion');
+    useKitchenStore.setState((s) => ({
+      vessels: {
+        ...s.vessels,
+        pan: { ...s.vessels.pan, items: [onion] },
+      },
+    }));
+    useKitchenStore.getState().tossSkillet('pan');
+    const afterToss = useKitchenStore.getState();
+    expect(afterToss.tossSeq).toBe(1);
+    expect(afterToss.feelSeq).toBe(1);
+    expect(afterToss.vessels.pan.stirCount).toBe(1);
+    expect(afterToss.vessels.pan.mixProgress).toBeGreaterThan(0.1);
+    expect(afterToss.actionLog.some((e) => e.summary.includes('Tossed Brass Skillet'))).toBe(true);
+
+    // Smooth butter melt across 32C..52C -> 1.0 down to 0.08, no early pop-out at 36C
+    const rawButter = createItem('butter', 1, 'whole', 'b_melt');
+    const meltedStageButter = { ...rawButter, stage: 'melted' as const };
+    expect(computeButterMeltScale(22)).toBe(1);
+    expect(computeButterMeltScale(32)).toBe(1);
+    expect(computeButterMeltScale(42)).toBeCloseTo(0.54, 4);
+    expect(computeButterMeltScale(52)).toBeCloseTo(0.08, 4);
+    expect(isMeltedButter(rawButter, 36)).toBe(false);
+    expect(isMeltedButter(meltedStageButter, 45)).toBe(false);
+    expect(isMeltedButter(meltedStageButter, 52)).toBe(true);
+
+    // Whole item bowlLift keeps whole items following the curved rim
+    expect(computeBowlLift(0, 0)).toBe(0);
+    expect(computeBowlLift(0.18, 0)).toBeCloseTo((0.18 - 0.12) * 0.16, 5);
+    expect(computeWholeBowlLift('chicken_breast', 0, 0)).toBe(0);
+    expect(computeWholeBowlLift('chicken_breast', 0.12, 0)).toBeGreaterThan(
+      computeBowlLift(0.12, 0)
+    );
+    expect(computeWholeBowlLift('egg', 0.085, 0)).toBeGreaterThan(0.015);
+  });
+
+  it('recomputes platedEmulsion when pouring olive_oil or lemon directly on the plate and groups duplicate seasoning pills', () => {
+    const chicken = createItem('chicken_breast', 1, 'whole', 'c1');
+    chicken.stage = 'cooked_through';
+    useKitchenStore.setState((s) => ({
+      vessels: {
+        ...s.vessels,
+        pan: { ...s.vessels.pan, items: [chicken], mixProgress: 0 },
+      },
+    }));
+
+    // Plate solid-only dish -> initially platedEmulsion is null
+    useKitchenStore.getState().plateFromVessel('pan');
+    expect(useKitchenStore.getState().platedEmulsion).toBeNull();
+
+    // Pour olive_oil directly on the plate -> platedEmulsion populates with sauce base
+    useKitchenStore.getState().pourCommit('plating', 'olive_oil', 1);
+    const afterOil = useKitchenStore.getState().platedEmulsion;
+    expect(afterOil).not.toBeNull();
+    expect(afterOil?.hasSauceBase).toBe(true);
+    expect(afterOil?.sauceColor).toBe('#c5d148');
+
+    // Pour lemon juice directly on the plate -> platedEmulsion recomputes color, opacity, and radius
+    useKitchenStore.getState().pourCommit('plating', 'lemon', 2);
+    const afterLemon = useKitchenStore.getState().platedEmulsion;
+    expect(afterLemon).not.toBeNull();
+    expect(afterLemon?.sauceColor).not.toBe(afterOil?.sauceColor);
+    expect(afterLemon!.sauceOpacity).toBeGreaterThan(afterOil!.sauceOpacity);
+    expect(afterLemon!.sauceRadius).toBeGreaterThan(afterOil!.sauceRadius);
+
+    // Group duplicate salt & pepper pills cleanly with count and total
+    useKitchenStore.getState().pourCommit('plating', 'kosher_salt', 0.5);
+    useKitchenStore.getState().pourCommit('plating', 'black_pepper', 0.25);
+    useKitchenStore.getState().pourCommit('plating', 'kosher_salt', 0.35);
+    useKitchenStore.getState().pourCommit('plating', 'black_pepper', 0.25);
+
+    const pills = buildPlatedComponentPills(useKitchenStore.getState().platedItems);
+    expect(pills.map((p) => p.label)).toEqual([
+      'Chicken Breast · Cooked Through',
+      'Olive Oil',
+      'Fresh Lemon Juice',
+      'Kosher Salt ×2 · 0.85 tsp',
+      'Black Pepper ×2 · 0.5 tsp',
+    ]);
+  });
+
+  it('supports adding multiple prepped items sequentially into the oven baking dish', () => {
+    const k = useKitchenStore.getState();
+    k.addToBasket('yellow_onion');
+    k.addToBasket('garlic');
+    k.addToBasket('tomato');
+    k.addToBasket('chicken_breast');
+    k.addToBasket('butter');
+
+    for (let i = 0; i < 5; i++) {
+      const state = useKitchenStore.getState();
+      const activeId = state.activePrepId ?? state.basket[0]?.id;
+      expect(activeId).toBeTruthy();
+      state.sendToVessel(activeId!, 'baking_dish');
+    }
+
+    expect(useKitchenStore.getState().basket).toHaveLength(0);
+    expect(useKitchenStore.getState().vessels.oven.items).toHaveLength(5);
   });
 });

@@ -14,6 +14,8 @@ export interface FoodMesh3DProps {
   glazeColor?: string;
   glazeStrength?: number;
   slump?: number;
+  liquidIndex?: number;
+  maxLiquidRadius?: number;
 }
 
 export function seededOffset(seed: string, idx: number, spread: number): [number, number, number] {
@@ -152,6 +154,8 @@ export const FoodMesh3D: React.FC<FoodMesh3DProps> = ({
   glazeColor,
   glazeStrength = 0,
   slump = 0,
+  liquidIndex = 0,
+  maxLiquidRadius,
 }) => {
   const baseColor = getItemVisualColor(item);
   const isTranslucent = item.stage === 'translucent';
@@ -212,11 +216,15 @@ export const FoodMesh3D: React.FC<FoodMesh3DProps> = ({
 
   // 1. LIQUIDS (Olive oil, chicken stock, lemon juice)
   if (item.defId === 'olive_oil' || item.defId === 'chicken_stock' || item.defId === 'lemon') {
-    const radius = inVessel ? 0.31 : 0.14;
+    const baseRadius = inVessel ? 0.22 : 0.14;
+    const clampedRadius =
+      maxLiquidRadius !== undefined ? Math.min(baseRadius, maxLiquidRadius) : baseRadius;
+    const radius = Math.max(0.05, clampedRadius - liquidIndex * 0.008);
+    const yPos = 0.006 + liquidIndex * 0.003;
     const opacity = item.defId === 'olive_oil' ? 0.55 : item.defId === 'lemon' ? 0.48 : 0.72;
     return (
       <group position={position} scale={scale}>
-        <mesh position={[0, 0.006, 0]} receiveShadow>
+        <mesh position={[0, yPos, 0]} receiveShadow>
           <cylinderGeometry args={[radius, radius * 0.96, 0.008, 20]} />
           <meshPhysicalMaterial
             color={liquidColor}
@@ -225,6 +233,7 @@ export const FoodMesh3D: React.FC<FoodMesh3DProps> = ({
             clearcoat={0.95}
             transparent
             opacity={Math.min(0.9, opacity + safeGlaze * 0.25)}
+            depthWrite={false}
           />
         </mesh>
       </group>
@@ -258,16 +267,21 @@ export const FoodMesh3D: React.FC<FoodMesh3DProps> = ({
   // 3. BUTTER (Square pat -> gleaming melted butter glaze underneath solids)
   if (item.defId === 'butter') {
     if (inVessel && (isMelted || isBurnt)) {
+      const clampedRadius =
+        maxLiquidRadius !== undefined ? Math.min(0.22, maxLiquidRadius) : 0.22;
+      const radius = Math.max(0.05, clampedRadius - liquidIndex * 0.008);
+      const yPos = 0.005 + liquidIndex * 0.003;
       return (
         <group position={position} scale={scale}>
-          <mesh position={[0, 0.005, 0]} receiveShadow>
-            <cylinderGeometry args={[0.29, 0.3, 0.007, 20]} />
+          <mesh position={[0, yPos, 0]} receiveShadow>
+            <cylinderGeometry args={[radius, Math.min(0.23, radius + 0.008), 0.007, 20]} />
             <meshPhysicalMaterial
               color={liquidColor}
               roughness={isBurnt ? 0.85 : 0.12}
               clearcoat={isBurnt ? 0.1 : 0.95}
               transparent
               opacity={Math.min(0.9, 0.68 + safeGlaze * 0.25)}
+              depthWrite={false}
             />
           </mesh>
         </group>

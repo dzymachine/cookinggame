@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { FoodMesh3D } from './FoodMesh3D';
@@ -17,22 +17,46 @@ const shelf: Record<string, Point> = {
 function BasketItem({
   item,
   index,
+  alreadySettled,
+  onSettled,
   onRemove,
   onHint,
 }: {
   item: KitchenItem;
   index: number;
+  alreadySettled: boolean;
+  onSettled?: (id: string) => void;
   onRemove?: (id: string) => void;
   onHint?: (hint: string | null) => void;
 }) {
   const group = useRef<THREE.Group>(null);
-  const elapsed = useRef(0);
+  const elapsed = useRef(alreadySettled ? 1 : 0);
+  const notifiedSettled = useRef(alreadySettled);
+  const hoveredRef = useRef(false);
   const start = shelf[item.defId] ?? [0, 0.4, 0];
   const slot = index % 10;
   const x = (slot % 5 - 2) * 0.084 + 0.12;
   const z = 0.49 + Math.floor(slot / 5) * 0.09;
   const y = 0.035 + Math.min(3, Math.floor(index / 10)) * 0.043;
+  const restingRotY = (slot % 3 - 1) * 0.75;
+  const restingScale = 0.47;
   const name = INGREDIENTS[item.defId]?.name ?? item.defId;
+
+  useLayoutEffect(() => {
+    if (!group.current || elapsed.current < 1) return;
+    group.current.position.set(x, y, z);
+    group.current.rotation.y = restingRotY;
+    group.current.scale.setScalar(restingScale);
+  }, [x, y, z, restingRotY]);
+
+  useEffect(() => {
+    return () => {
+      if (hoveredRef.current) {
+        document.body.style.cursor = 'auto';
+      }
+    };
+  }, []);
+
   useFrame((_, dt) => {
     if (!group.current || elapsed.current >= 1) return;
     const t = elapsed.current = Math.min(1, elapsed.current + dt / 0.62);
@@ -42,13 +66,19 @@ function BasketItem({
       THREE.MathUtils.lerp(start[1], y, ease) + 0.92 * t * (1 - t),
       THREE.MathUtils.lerp(start[2], z, ease),
     );
-    group.current.rotation.y = ease * (slot % 3 - 1) * 0.75;
+    group.current.rotation.y = ease * restingRotY;
     group.current.scale.setScalar(1 - ease * 0.53);
+    if (t >= 1 && !notifiedSettled.current) {
+      notifiedSettled.current = true;
+      onSettled?.(item.id);
+    }
   });
   return (
     <group
       ref={group}
-      position={start}
+      position={alreadySettled ? [x, y, z] : start}
+      rotation={[0, alreadySettled ? restingRotY : 0, 0]}
+      scale={alreadySettled ? restingScale : 1}
       onClick={(e) => {
         if (!onRemove) return;
         e.stopPropagation();
@@ -57,11 +87,13 @@ function BasketItem({
       onPointerOver={(e) => {
         if (!onRemove) return;
         e.stopPropagation();
+        hoveredRef.current = true;
         document.body.style.cursor = 'pointer';
         onHint?.(`Click to remove ${name} from basket`);
       }}
       onPointerOut={() => {
         if (!onRemove) return;
+        hoveredRef.current = false;
         document.body.style.cursor = 'auto';
         onHint?.(null);
       }}
@@ -116,6 +148,21 @@ export function PantryBasket({
   onRemoveItem?: (id: string) => void;
   onHint?: (hint: string | null) => void;
 }) {
+  const settledIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const activeIds = new Set(items.map((item) => item.id));
+    for (const id of settledIdsRef.current) {
+      if (!activeIds.has(id)) {
+        settledIdsRef.current.delete(id);
+      }
+    }
+  }, [items]);
+
+  const handleSettled = useCallback((id: string) => {
+    settledIdsRef.current.add(id);
+  }, []);
+
   return <>
     <BasketFrame />
     {items.map((item, index) => (
@@ -123,6 +170,8 @@ export function PantryBasket({
         key={item.id}
         item={item}
         index={index}
+        alreadySettled={settledIdsRef.current.has(item.id)}
+        onSettled={handleSettled}
         onRemove={onRemoveItem}
         onHint={onHint}
       />
@@ -135,6 +184,7 @@ export function PrepIngredient({ item, active, index, count, cutContactTime, onP
   cutContactTime: number; onPick: () => void; onHint?: (hint: string | null) => void;
 }) {
   const group = useRef<THREE.Group>(null);
+  const hoveredRef = useRef(false);
   const def = INGREDIENTS[item.defId];
   const cuttable = (def?.allowedCuts.length ?? 0) > 1;
   // Uncuttable items (butter, egg, pasta) stay staged neatly beside the cutting board, never on it.
@@ -147,6 +197,15 @@ export function PrepIngredient({ item, active, index, count, cutContactTime, onP
   const baseScale = Math.min(0.62, 0.75 / columns);
   const size = onBoard ? 1 : active ? Math.min(0.76, baseScale * 1.18) : baseScale;
   const targetY = onBoard ? 0.058 : active ? 0.022 : 0.008;
+
+  useEffect(() => {
+    return () => {
+      if (hoveredRef.current) {
+        document.body.style.cursor = 'auto';
+      }
+    };
+  }, []);
+
   useFrame((_, dt) => {
     const g = group.current;
     if (!g) return;
@@ -163,8 +222,17 @@ export function PrepIngredient({ item, active, index, count, cutContactTime, onP
       ? `${def?.name ?? item.defId} — ready as-is (send to Skillet, Pot, or Oven)`
       : `Select ${def?.name ?? item.defId}`;
   return <group ref={group} onClick={e => { e.stopPropagation(); onPick(); }}
-    onPointerOver={e => { e.stopPropagation(); onHint?.(hoverLabel); }}
-    onPointerOut={() => onHint?.(null)}>
+    onPointerOver={e => {
+      e.stopPropagation();
+      hoveredRef.current = true;
+      document.body.style.cursor = 'pointer';
+      onHint?.(hoverLabel);
+    }}
+    onPointerOut={() => {
+      hoveredRef.current = false;
+      document.body.style.cursor = 'auto';
+      onHint?.(null);
+    }}>
     <mesh position={[0, 0.07, 0]}>
       <boxGeometry args={[0.24, 0.17, 0.24]} /><meshBasicMaterial visible={false} />
     </mesh>

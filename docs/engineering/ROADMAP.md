@@ -32,10 +32,10 @@ How we work:
 - [x] Trim `src/vendor/` unused code & eliminate per-frame allocations
 
 ## Step 4 — Hands-On Mechanics & Selective Physics (`react-three-rapier`)
-**Status:** `Pending`  
-- [ ] Evaluate & install `pmndrs/react-three-rapier` for vessel drops, pan tossing/flipping, and natural piling
-- [ ] Fix `SkilletStirSystem` pointer capture, `WholeSkilletItem` bowl lift, cross-item collisions, butter melt curve
-- [ ] Upgrade chopping (`ChefBlade`), pouring (`HoldPourButton` + 3D spout/mill), oven multi-item placement, and interactive plating
+**Status:** `Done` (Verified 2026-12-03: `npm run build` 0 errors, `npm test` 34/34 passed, `node verify/check.mjs` 176 states / 232 transitions / 0 violations)
+- [x] Evaluate & install `pmndrs/react-three-rapier` for vessel drops, pan tossing/flipping, and natural piling
+- [x] Fix `SkilletStirSystem` pointer capture, `WholeSkilletItem` bowl lift, cross-item collisions, butter melt curve
+- [x] Upgrade chopping (`ChefBlade`), pouring (`HoldPourButton` + 3D spout/mill), oven multi-item placement, and interactive plating
 
 ## Step 5 — Audio Sync, Responsive HUD & Polish
 **Status:** `Pending`  

@@ -1,8 +1,26 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import React, {
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import * as THREE from 'three';
 import { ThreeEvent, useFrame } from '@react-three/fiber';
+import {
+  BallCollider,
+  CuboidCollider,
+  CylinderCollider,
+  Physics,
+  RapierRigidBody,
+  RigidBody,
+  useBeforePhysicsStep,
+} from '@react-three/rapier';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import { computeVesselEmulsion, getItemVisualColor } from '../sim/engine';
+import { INGREDIENTS } from '../sim/ingredients';
 import { KitchenItem, VesselEmulsion, VesselState } from '../sim/types';
 import { useKitchenStore } from '../store/useKitchenStore';
 import { useUiStore } from '../store/useUiStore';
@@ -24,12 +42,18 @@ export interface SkilletStirSystemProps {
 interface PiecePhysics {
   x: number;
   z: number;
+  liftY: number;
   vx: number;
+  vy: number;
   vz: number;
   rotY: number;
   vRotY: number;
   tiltX: number;
   tiltZ: number;
+  airRotX: number;
+  airRotZ: number;
+  vAirRotX: number;
+  vAirRotZ: number;
   baseY: number;
   scaleX: number;
   scaleZ: number;
@@ -50,7 +74,19 @@ interface ItemRenderMeta {
   dissolveScale: number;
 }
 
+interface RapierProxySpec {
+  key: string;
+  itemId: string;
+  pieceIndex: number;
+  radius: number;
+  mass: number;
+  maxR: number;
+  isWhole: boolean;
+  defId: string;
+}
+
 const SAUCE_Y = 0.04;
+const PAN_FLOOR_COLLIDER_TOP_Y = 0.04;
 const SPOON_FLOOR_Y = 0.046;
 const SPOON_LIFT_Y = 0.28;
 const INTERACT_PLANE_Y = 0.075;
@@ -61,17 +97,189 @@ const AUTO_STIR_DURATION = 1.4;
 const MANUAL_STIR_ARC_STEP = 0.3;
 const MANUAL_STIR_THROTTLE_MS = 260;
 const MANUAL_STIR_AMOUNT = 0.08;
+const BUTTER_MELT_START_C = 32;
+const BUTTER_MELT_END_C = 52;
+const BUTTER_MELT_MIN_SCALE = 0.08;
+
+const BOWL_WALL_SEGMENTS = 16;
+const BOWL_WALL_DATA = Array.from({ length: BOWL_WALL_SEGMENTS }, (_, i) => {
+  const theta = (i * Math.PI * 2) / BOWL_WALL_SEGMENTS;
+  const qYaw = new THREE.Quaternion().setFromAxisAngle(
+    new THREE.Vector3(0, 1, 0),
+    theta
+  );
+  const qTilt = new THREE.Quaternion().setFromAxisAngle(
+    new THREE.Vector3(1, 0, 0),
+    0.56
+  );
+  const q = qYaw.multiply(qTilt);
+  const r = 0.252;
+  return {
+    pos: [Math.sin(theta) * r, 0.105, Math.cos(theta) * r] as [
+      number,
+      number,
+      number,
+    ],
+    quat: [q.x, q.y, q.z, q.w] as [number, number, number, number],
+  };
+});
+
+// Pre-allocated mutable scratch structures for zero-allocation Rapier calls
+const _rapierVec = { x: 0, y: 0, z: 0 };
+const _rapierVel = { x: 0, y: 0, z: 0 };
 
 export function isPureLiquid(defId: string): boolean {
   return defId === 'olive_oil' || defId === 'chicken_stock' || defId === 'lemon';
 }
 
+export function computeButterMeltScale(vesselTempC: number): number {
+  const t = THREE.MathUtils.clamp(
+    (vesselTempC - BUTTER_MELT_START_C) /
+      (BUTTER_MELT_END_C - BUTTER_MELT_START_C),
+    0,
+    1
+  );
+  return THREE.MathUtils.lerp(1, BUTTER_MELT_MIN_SCALE, t);
+}
+
 export function isMeltedButter(item: KitchenItem, vesselTempC: number): boolean {
-  return item.defId === 'butter' && (item.stage !== 'raw' || vesselTempC >= 36);
+  if (item.defId !== 'butter') return false;
+  return (
+    item.stage === 'golden' ||
+    item.stage === 'burnt' ||
+    vesselTempC >= BUTTER_MELT_END_C
+  );
 }
 
 export function isSoftAromaticDef(defId: string): boolean {
   return defId === 'yellow_onion' || defId === 'tomato' || defId === 'garlic';
+}
+
+export function computeBowlLift(x: number, z: number): number {
+  const rDist = Math.hypot(x, z);
+  return Math.max(0, rDist - 0.12) * 0.16 + Math.max(0, rDist - 0.19) * 0.45;
+}
+
+function getWholeRimPad(defId: string): number {
+  switch (defId) {
+    case 'egg':
+      return 0.125;
+    case 'chicken_breast':
+      return 0.085;
+    case 'yellow_onion':
+      return 0.05;
+    case 'tomato':
+      return 0.048;
+    case 'butter':
+      return 0.04;
+    default:
+      return 0.032;
+  }
+}
+
+export function computeWholeBowlLift(
+  defId: string,
+  x: number,
+  z: number
+): number {
+  const rDist = Math.hypot(x, z);
+  const pad = getWholeRimPad(defId) * Math.min(1, rDist / 0.08);
+  const effR = rDist + pad;
+  return Math.max(0, effR - 0.12) * 0.16 + Math.max(0, effR - 0.19) * 0.45;
+}
+
+function getWholeItemMaxR(defId: string): number {
+  switch (defId) {
+    case 'egg':
+      return 0.085;
+    case 'chicken_breast':
+      return 0.12;
+    case 'yellow_onion':
+      return 0.14;
+    case 'tomato':
+      return 0.145;
+    case 'butter':
+      return 0.15;
+    default:
+      return 0.155;
+  }
+}
+
+function getProxyBallRadius(meta: ItemRenderMeta): number {
+  if (meta.mode === 'whole') {
+    switch (meta.item.defId) {
+      case 'chicken_breast':
+        return 0.068;
+      case 'egg':
+        return 0.065;
+      case 'yellow_onion':
+        return 0.062;
+      case 'tomato':
+        return 0.06;
+      case 'butter':
+        return 0.05;
+      default:
+        return 0.045;
+    }
+  }
+  if (meta.item.defId === 'pasta') return 0.024;
+  switch (meta.item.cutStyle) {
+    case 'chunky':
+      return 0.026;
+    case 'sliced':
+      return 0.024;
+    case 'julienned':
+      return 0.02;
+    case 'minced':
+      return 0.015;
+    default:
+      return 0.018;
+  }
+}
+
+function getPieceSeparationRadius(
+  meta: ItemRenderMeta,
+  vesselTempC: number
+): number {
+  if (meta.isSeasoning) return 0;
+  if (meta.mode === 'whole') {
+    switch (meta.item.defId) {
+      case 'chicken_breast':
+        return 0.088;
+      case 'egg':
+        return 0.095;
+      case 'yellow_onion':
+        return 0.075;
+      case 'tomato':
+        return 0.072;
+      case 'butter':
+        return 0.056 * computeButterMeltScale(vesselTempC);
+      default:
+        return 0.055;
+    }
+  }
+  if (meta.item.defId === 'pasta') return 0.028;
+  switch (meta.item.cutStyle) {
+    case 'chunky':
+      return 0.03;
+    case 'sliced':
+      return 0.028;
+    case 'julienned':
+      return 0.024;
+    case 'minced':
+      return 0.013;
+    default:
+      return 0.019;
+  }
+}
+
+function clampPieceInsideRadius(p: PiecePhysics, maxR: number): void {
+  const r = Math.hypot(p.x, p.z);
+  if (r > maxR && r > 0.0001) {
+    const s = maxR / r;
+    p.x *= s;
+    p.z *= s;
+  }
 }
 
 export function computeSlumpFactor(item: KitchenItem, mixProgress: number): number {
@@ -83,7 +291,10 @@ export function computeSlumpFactor(item: KitchenItem, mixProgress: number): numb
   return Math.max(0, Math.min(1, mixProgress * 0.55 + cookFactor * 0.45));
 }
 
-export function computeGlazeStrength(item: KitchenItem, emulsion: VesselEmulsion): number {
+export function computeGlazeStrength(
+  item: KitchenItem,
+  emulsion: VesselEmulsion
+): number {
   if (item.stage === 'burnt') return 0.06;
   if (item.defId === 'kosher_salt' || item.defId === 'black_pepper') return 0;
   const maxBlend = emulsion.hasSauceBase ? 0.42 : 0.14;
@@ -99,28 +310,40 @@ function hashSeed(str: string): number {
   return ((h >>> 0) % 10000) / 10000;
 }
 
-function createInitialPieces(meta: ItemRenderMeta, wholeIndex: number): PiecePhysics[] {
+function createInitialPieces(
+  meta: ItemRenderMeta,
+  wholeIndex: number,
+  isNewDrop: boolean
+): PiecePhysics[] {
   const { item, mode, count, isSeasoning, maxR } = meta;
   const pieces: PiecePhysics[] = [];
   const pasta = item.defId === 'pasta';
 
   if (mode === 'whole') {
+    const seed = hashSeed(`${item.id}_0`);
     const angle = wholeIndex * 2.39996 + hashSeed(item.id) * 0.8;
-    const dist = wholeIndex === 0 ? 0.03 : Math.min(maxR * 0.65, 0.085 + wholeIndex * 0.03);
+    const dist =
+      wholeIndex === 0 ? 0.025 : Math.min(maxR * 0.65, 0.075 + wholeIndex * 0.025);
     pieces.push({
       x: Math.cos(angle) * dist,
       z: Math.sin(angle) * dist,
-      vx: 0,
-      vz: 0,
+      liftY: isNewDrop ? 0.19 + (wholeIndex % 3) * 0.025 : 0,
+      vx: isNewDrop ? (seed - 0.5) * 0.14 : 0,
+      vy: isNewDrop ? -0.25 : 0,
+      vz: isNewDrop ? (hashSeed(`${item.id}_vz`) - 0.5) * 0.14 : 0,
       rotY: hashSeed(`${item.id}_rot`) * Math.PI * 2,
-      vRotY: 0,
+      vRotY: isNewDrop ? (seed - 0.5) * 1.4 : 0,
       tiltX: 0,
       tiltZ: 0,
+      airRotX: isNewDrop ? (seed - 0.5) * 0.35 : 0,
+      airRotZ: isNewDrop ? (hashSeed(`${item.id}_az`) - 0.5) * 0.35 : 0,
+      vAirRotX: isNewDrop ? (seed - 0.5) * 2.2 : 0,
+      vAirRotZ: isNewDrop ? (hashSeed(`${item.id}_vaz`) - 0.5) * 2.2 : 0,
       baseY: 0.042,
       scaleX: 1,
       scaleZ: 1,
       shade: 1,
-      seed: hashSeed(`${item.id}_0`),
+      seed,
     });
     return pieces;
   }
@@ -128,6 +351,7 @@ function createInitialPieces(meta: ItemRenderMeta, wholeIndex: number): PiecePhy
   const spread = isSeasoning ? 0.175 : Math.min(maxR - 0.015, 0.165);
   for (let i = 0; i < count; i++) {
     const [sx, , sz] = seededOffset(item.id, i, spread);
+    const seed = hashSeed(`${item.id}_seed_${i}`);
     const height = isSeasoning
       ? 0.056
       : pasta
@@ -137,20 +361,29 @@ function createInitialPieces(meta: ItemRenderMeta, wholeIndex: number): PiecePhy
           : item.cutStyle === 'minced'
             ? 0.049
             : 0.056;
+    const dropLift = isNewDrop
+      ? (isSeasoning ? 0.14 : 0.16) + (i % 5) * 0.026 + seed * 0.035
+      : 0;
     pieces.push({
       x: sx,
       z: sz,
-      vx: 0,
-      vz: 0,
+      liftY: dropLift,
+      vx: isNewDrop ? (seed - 0.5) * 0.18 : 0,
+      vy: isNewDrop ? -0.28 : 0,
+      vz: isNewDrop ? (hashSeed(`${item.id}_vz_${i}`) - 0.5) * 0.18 : 0,
       rotY: i * 1.37 + hashSeed(`${item.id}_${i}`) * 0.6,
-      vRotY: 0,
+      vRotY: isNewDrop ? (seed - 0.5) * 2.8 : 0,
       tiltX: 0,
       tiltZ: 0,
+      airRotX: isNewDrop && !isSeasoning ? (seed - 0.5) * 0.5 : 0,
+      airRotZ: isNewDrop && !isSeasoning ? ((i % 3) - 1) * 0.25 : 0,
+      vAirRotX: isNewDrop && !isSeasoning ? (seed - 0.5) * 4.5 : 0,
+      vAirRotZ: isNewDrop && !isSeasoning ? ((i % 2 === 0 ? 1 : -1) * 3.0) : 0,
       baseY: height + (i % 3) * 0.0035,
       scaleX: 0.86 + (i % 5) * 0.06,
       scaleZ: 0.92 + (i % 4) * 0.06,
       shade: 0.84 + (i % 6) * 0.032,
-      seed: hashSeed(`${item.id}_seed_${i}`),
+      seed,
     });
   }
   return pieces;
@@ -168,7 +401,8 @@ export function buildSwirlTexture(): THREE.DataTexture {
       const angle = Math.atan2(ny, nx);
 
       // Gentle organic rim ripple so liquid puddle edge looks soft and natural
-      const edgeR = 0.97 + Math.sin(angle * 5) * 0.014 + Math.cos(angle * 3) * 0.01;
+      const edgeR =
+        0.97 + Math.sin(angle * 5) * 0.014 + Math.cos(angle * 3) * 0.01;
       let alpha = 0;
       if (r < edgeR) {
         const feather = Math.max(0, Math.min(1, (edgeR - r) / 0.14));
@@ -281,18 +515,19 @@ const InstancedSkilletItem: React.FC<InstancedSkilletItemProps> = ({
       : isTranslucent
         ? 0.5
         : 0.15;
-  const clearcoat = isSeasoning || isBurnt
-    ? 0
-    : emulsion.hasSauceBase
-      ? Math.max(
-          baseClearcoat,
-          THREE.MathUtils.lerp(
+  const clearcoat =
+    isSeasoning || isBurnt
+      ? 0
+      : emulsion.hasSauceBase
+        ? Math.max(
             baseClearcoat,
-            Math.min(0.85, emulsion.sauceGloss),
-            Math.min(1, emulsion.mixProgress * 1.15 + 0.12)
+            THREE.MathUtils.lerp(
+              baseClearcoat,
+              Math.min(0.85, emulsion.sauceGloss),
+              Math.min(1, emulsion.mixProgress * 1.15 + 0.12)
+            )
           )
-        )
-      : baseClearcoat;
+        : baseClearcoat;
 
   const saltDissolveOpacity =
     item.defId === 'kosher_salt' && emulsion.hasSauceBase
@@ -334,14 +569,12 @@ const InstancedSkilletItem: React.FC<InstancedSkilletItemProps> = ({
 interface WholeSkilletItemProps {
   meta: ItemRenderMeta;
   emulsion: VesselEmulsion;
-  vesselTempC: number;
   registerGroup: (id: string, group: THREE.Group | null) => void;
 }
 
 const WholeSkilletItem: React.FC<WholeSkilletItemProps> = ({
   meta,
   emulsion,
-  vesselTempC,
   registerGroup,
 }) => {
   const { item, glazeStrength, slumpFactor } = meta;
@@ -354,24 +587,547 @@ const WholeSkilletItem: React.FC<WholeSkilletItemProps> = ({
     };
   }, [item.id, registerGroup]);
 
-  // Raw butter softens smoothly as the pan warms toward 36C melting point
-  const butterMeltShrink =
-    item.defId === 'butter'
-      ? Math.max(0.45, 1 - Math.max(0, (vesselTempC - 24) / 16) * 0.55)
-      : 1;
-
   return (
     <group ref={groupRef}>
       <FoodMesh3D
         item={item}
-        scale={butterMeltShrink}
-        inVessel
+        scale={1}
+        inVessel={item.defId !== 'butter'}
         glazeColor={emulsion.sauceColor}
         glazeStrength={glazeStrength}
         slump={slumpFactor}
       />
     </group>
   );
+};
+
+const SkilletBowlCollider: React.FC = React.memo(() => (
+  <RigidBody type="fixed" colliders={false} restitution={0.18} friction={0.28}>
+    {/* Thick skillet floor whose top surface sits flush at y = 0.040 */}
+    <CylinderCollider args={[0.035, 0.24]} position={[0, 0.005, 0]} />
+    {/* 16 sloped perimeter wall segments matching brass_pan_01's curved rim */}
+    {BOWL_WALL_DATA.map((wall, idx) => (
+      <CuboidCollider
+        key={idx}
+        args={[0.068, 0.11, 0.018]}
+        position={wall.pos}
+        quaternion={wall.quat}
+      />
+    ))}
+  </RigidBody>
+));
+SkilletBowlCollider.displayName = 'SkilletBowlCollider';
+
+interface SkilletProxyBodyProps {
+  spec: RapierProxySpec;
+  registerBody: (key: string, rb: RapierRigidBody | null) => void;
+  physicsMapRef: React.MutableRefObject<Map<string, PiecePhysics[]>>;
+}
+
+const SkilletProxyBody: React.FC<SkilletProxyBodyProps> = React.memo(
+  ({ spec, registerBody, physicsMapRef }) => {
+    const rbRef = useRef<RapierRigidBody | null>(null);
+
+    const initialPos = useMemo<[number, number, number]>(() => {
+      const piece = physicsMapRef.current.get(spec.itemId)?.[spec.pieceIndex];
+      const x = piece?.x ?? 0;
+      const z = piece?.z ?? 0;
+      const restLift = spec.isWhole
+        ? computeWholeBowlLift(spec.defId, x, z)
+        : computeBowlLift(x, z);
+      const lift = piece ? Math.max(restLift, piece.liftY) : 0.18;
+      return [x, PAN_FLOOR_COLLIDER_TOP_Y + spec.radius + lift, z];
+    }, [spec.key]);
+
+    useEffect(() => {
+      const rb = rbRef.current;
+      registerBody(spec.key, rb);
+      return () => {
+        registerBody(spec.key, null);
+      };
+    }, [spec.key, registerBody]);
+
+    return (
+      <RigidBody
+        ref={rbRef}
+        type="dynamic"
+        colliders={false}
+        ccd
+        canSleep
+        lockRotations
+        linearDamping={0.65}
+        angularDamping={1.4}
+        position={initialPos}
+      >
+        <BallCollider
+          args={[spec.radius]}
+          mass={spec.mass}
+          restitution={0.18}
+          friction={0.28}
+        />
+      </RigidBody>
+    );
+  }
+);
+SkilletProxyBody.displayName = 'SkilletProxyBody';
+
+interface SpoonState {
+  sx: number;
+  sz: number;
+  svx: number;
+  svz: number;
+  presence: number;
+  yaw: number;
+  autoActive: boolean;
+  autoElapsed: number;
+  dragging: boolean;
+  hovered: boolean;
+  dragTargetX: number;
+  dragTargetZ: number;
+  dragStartX: number;
+  dragStartZ: number;
+  dragTotalTravel: number;
+  dragArcAccum: number;
+  lastManualStirMs: number;
+  swirlAngularVel: number;
+  sauceRadius: number;
+  sauceOpacity: number;
+  sauceGloss: number;
+}
+
+interface SkilletRapierControllerProps {
+  enabled: boolean;
+  rapierActive: boolean;
+  timeScale: number;
+  proxySpecs: RapierProxySpec[];
+  proxyBodyMapRef: React.MutableRefObject<Map<string, RapierRigidBody>>;
+  pendingDropIdsRef: React.MutableRefObject<Set<string>>;
+  pendingTossRef: React.MutableRefObject<boolean>;
+  needsBodySyncRef: React.MutableRefObject<boolean>;
+  rapierReadyRef: React.MutableRefObject<boolean>;
+  rootGroupRef: React.RefObject<THREE.Group>;
+  physicsMapRef: React.MutableRefObject<Map<string, PiecePhysics[]>>;
+  instancedRefs: React.MutableRefObject<Map<string, THREE.InstancedMesh>>;
+  wholeRefs: React.MutableRefObject<Map<string, THREE.Group>>;
+  dirtyMatrixRef: React.MutableRefObject<Set<string>>;
+  spoonStateRef: React.MutableRefObject<SpoonState>;
+  latestRef: React.MutableRefObject<{
+    renderMetas: ItemRenderMeta[];
+    emulsion: VesselEmulsion;
+    targetSauceRadius: number;
+    vesselProp?: VesselState;
+    onAutoStirComplete?: () => void;
+  }>;
+  uploadInstancedMatrices: (
+    meta: ItemRenderMeta,
+    batch: THREE.InstancedMesh,
+    pieces: PiecePhysics[]
+  ) => void;
+  scratch: {
+    obj: THREE.Object3D;
+    vec: THREE.Vector3;
+    ray: THREE.Ray;
+    invMat: THREE.Matrix4;
+    colorTarget: THREE.Color;
+    tint: THREE.Color;
+  };
+  onSettled: () => void;
+}
+
+const SkilletRapierController: React.FC<SkilletRapierControllerProps> = ({
+  enabled,
+  rapierActive,
+  timeScale,
+  proxySpecs,
+  proxyBodyMapRef,
+  pendingDropIdsRef,
+  pendingTossRef,
+  needsBodySyncRef,
+  rapierReadyRef,
+  rootGroupRef,
+  physicsMapRef,
+  instancedRefs,
+  wholeRefs,
+  dirtyMatrixRef,
+  spoonStateRef,
+  latestRef,
+  uploadInstancedMatrices,
+  scratch,
+  onSettled,
+}) => {
+  const settleAccumRef = useRef(0);
+
+  useEffect(() => {
+    rapierReadyRef.current = true;
+    return () => {
+      rapierReadyRef.current = false;
+    };
+  }, [rapierReadyRef]);
+
+  useBeforePhysicsStep(() => {
+    if (!enabled || timeScale === 0 || !rapierActive) return;
+    const root = rootGroupRef.current;
+    if (!root) return;
+
+    const bodies = proxyBodyMapRef.current;
+    const pendingDrops = pendingDropIdsRef.current;
+    const doToss = pendingTossRef.current;
+    const doSync = needsBodySyncRef.current;
+
+    if (doToss) {
+      pendingTossRef.current = false;
+      needsBodySyncRef.current = false;
+      settleAccumRef.current = 0;
+
+      for (let i = 0; i < proxySpecs.length; i++) {
+        const spec = proxySpecs[i];
+        const rb = bodies.get(spec.key);
+        const piece = physicsMapRef.current.get(spec.itemId)?.[spec.pieceIndex];
+        if (!rb || !piece) continue;
+
+        const restLift = spec.isWhole
+          ? computeWholeBowlLift(spec.defId, piece.x, piece.z)
+          : computeBowlLift(piece.x, piece.z);
+        const localY =
+          PAN_FLOOR_COLLIDER_TOP_Y +
+          spec.radius +
+          Math.max(restLift, piece.liftY);
+        scratch.vec.set(piece.x, localY, piece.z);
+        root.localToWorld(scratch.vec);
+        _rapierVec.x = scratch.vec.x;
+        _rapierVec.y = scratch.vec.y;
+        _rapierVec.z = scratch.vec.z;
+        rb.setTranslation(_rapierVec, true);
+
+        const r = Math.hypot(piece.x, piece.z);
+        const nx =
+          r > 0.002 ? piece.x / r : Math.cos(piece.seed * Math.PI * 2);
+        const nz =
+          r > 0.002 ? piece.z / r : Math.sin(piece.seed * Math.PI * 2);
+        const tx = -nz;
+        const tz = nx;
+
+        // Chef's forward-rim wrist-flick wave: high flip toward front lip curving back to center
+        const rimBoost =
+          THREE.MathUtils.clamp((0.12 - piece.z) * 1.4, -0.15, 0.34) + r * 0.95;
+        const vy = spec.isWhole
+          ? 1.32 + rimBoost * 0.55 + piece.seed * 0.24
+          : 1.6 + rimBoost * 0.72 + piece.seed * 0.34;
+        const inwardCurl = 0.36 + r * 1.15;
+        const swirlKick = 0.22 + (piece.seed - 0.5) * 0.28;
+
+        _rapierVel.x = -nx * inwardCurl + tx * swirlKick;
+        _rapierVel.y = vy;
+        _rapierVel.z = -nz * inwardCurl + tz * swirlKick;
+        rb.setLinvel(_rapierVel, true);
+        rb.wakeUp();
+
+        const flipSign = piece.seed > 0.5 ? 1 : -1;
+        const flipSpeed = spec.isWhole
+          ? 7.8 + piece.seed * 3.4
+          : 10.8 + piece.seed * 5.2;
+        piece.airRotX = 0;
+        piece.airRotZ = 0;
+        piece.vAirRotX =
+          flipSpeed * (0.72 + 0.28 * Math.cos(piece.seed * 6.28));
+        piece.vAirRotZ = flipSign * flipSpeed * 0.45;
+        piece.vRotY = flipSign * (2.8 + piece.seed * 3.2);
+      }
+      pendingDrops.clear();
+      return;
+    }
+
+    // Sync settled body positions (after 2D spoon stir) & launch newly dropped items
+    if (doSync || pendingDrops.size > 0) {
+      needsBodySyncRef.current = false;
+      for (let i = 0; i < proxySpecs.length; i++) {
+        const spec = proxySpecs[i];
+        const rb = bodies.get(spec.key);
+        const piece = physicsMapRef.current.get(spec.itemId)?.[spec.pieceIndex];
+        if (!rb || !piece) continue;
+
+        const isDrop = pendingDrops.has(spec.itemId);
+        if (!doSync && !isDrop) continue;
+
+        const restLift = spec.isWhole
+          ? computeWholeBowlLift(spec.defId, piece.x, piece.z)
+          : computeBowlLift(piece.x, piece.z);
+        const localY =
+          PAN_FLOOR_COLLIDER_TOP_Y +
+          spec.radius +
+          (isDrop ? piece.liftY : Math.max(restLift, piece.liftY));
+
+        scratch.vec.set(piece.x, localY, piece.z);
+        root.localToWorld(scratch.vec);
+        _rapierVec.x = scratch.vec.x;
+        _rapierVec.y = scratch.vec.y;
+        _rapierVec.z = scratch.vec.z;
+        rb.setTranslation(_rapierVec, true);
+
+        _rapierVel.x = piece.vx;
+        _rapierVel.y = isDrop ? piece.vy : 0;
+        _rapierVel.z = piece.vz;
+        rb.setLinvel(_rapierVel, true);
+        rb.wakeUp();
+      }
+      if (pendingDrops.size > 0) {
+        settleAccumRef.current = 0;
+        for (const dropId of Array.from(pendingDrops)) {
+          if (bodies.has(`${dropId}:0`)) {
+            pendingDrops.delete(dropId);
+          }
+        }
+      }
+    }
+
+    // Guided kinematic spoon stir wake blend (soft velocity coupling, zero explosive spoon collider)
+    const st = spoonStateRef.current;
+    const spoonEngaged = st.autoActive || st.dragging;
+    const spoonInFood = st.presence > 0.25 && spoonEngaged;
+    if (spoonInFood) {
+      const spoonSpeed = Math.hypot(st.svx, st.svz);
+      for (let i = 0; i < proxySpecs.length; i++) {
+        const spec = proxySpecs[i];
+        const rb = bodies.get(spec.key);
+        if (!rb) continue;
+
+        const t = rb.translation();
+        scratch.vec.set(t.x, t.y, t.z);
+        root.worldToLocal(scratch.vec);
+        const heightAboveFloor =
+          scratch.vec.y - (PAN_FLOOR_COLLIDER_TOP_Y + spec.radius);
+        if (heightAboveFloor > 0.085) continue;
+
+        const dx = scratch.vec.x - st.sx;
+        const dz = scratch.vec.z - st.sz;
+        const dist = Math.hypot(dx, dz);
+        if (dist < WAKE_RADIUS) {
+          const v = rb.linvel();
+          const falloff = 1 - dist / WAKE_RADIUS;
+          const invMass = 1 / spec.mass;
+          const nx = dist > 0.0001 ? dx / dist : 1;
+          const nz = dist > 0.0001 ? dz / dist : 0;
+
+          const blend = Math.min(0.32, 0.22 * falloff * invMass);
+          let nvx = v.x + (st.svx * 0.65 - v.x) * blend;
+          let nvz = v.z + (st.svz * 0.65 - v.z) * blend;
+
+          const corePush = dist < 0.06 ? (0.06 - dist) * 6.5 : 0;
+          const partImpulse =
+            (0.2 + Math.min(spoonSpeed, 1.3) * 0.35 + corePush) *
+            falloff *
+            invMass *
+            0.09;
+          nvx += nx * partImpulse;
+          nvz += nz * partImpulse;
+
+          const xzSpeed = Math.hypot(nvx, nvz);
+          if (xzSpeed > 1.05) {
+            const cap = 1.05 / xzSpeed;
+            nvx *= cap;
+            nvz *= cap;
+          }
+          _rapierVel.x = nvx;
+          _rapierVel.y = v.y;
+          _rapierVel.z = nvz;
+          rb.setLinvel(_rapierVel, true);
+        }
+      }
+    }
+  });
+
+  useFrame((_, rawDelta) => {
+    if (!enabled || timeScale === 0 || !rapierActive) return;
+    const root = rootGroupRef.current;
+    if (!root) return;
+
+    const dt = Math.min(Math.max(rawDelta, 0.001), 0.05);
+    const bodies = proxyBodyMapRef.current;
+    const { renderMetas: metas, vesselProp } = latestRef.current;
+    const liveTempC = vesselProp
+      ? vesselProp.temperatureC
+      : useKitchenStore.getState().vessels.pan.temperatureC;
+
+    let maxSpeed = 0;
+    let maxVy = 0;
+    let maxHeightAboveBowl = 0;
+
+    for (let i = 0; i < proxySpecs.length; i++) {
+      const spec = proxySpecs[i];
+      const rb = bodies.get(spec.key);
+      const piece = physicsMapRef.current.get(spec.itemId)?.[spec.pieceIndex];
+      if (!rb || !piece) continue;
+
+      const t = rb.translation();
+      scratch.vec.set(t.x, t.y, t.z);
+      root.worldToLocal(scratch.vec);
+
+      const v = rb.linvel();
+      let vx = v.x;
+      let vy = v.y;
+      let vz = v.z;
+
+      const minLocalY = PAN_FLOOR_COLLIDER_TOP_Y + spec.radius;
+      let clamped = false;
+      if (scratch.vec.y < minLocalY) {
+        scratch.vec.y = minLocalY;
+        if (vy < 0) vy = 0;
+        clamped = true;
+      }
+
+      const r = Math.hypot(scratch.vec.x, scratch.vec.z);
+      const maxAirR = spec.isWhole ? spec.maxR + 0.022 : Math.min(spec.maxR + 0.045, 0.24);
+      if (r > maxAirR && r > 0.0001) {
+        const nx = scratch.vec.x / r;
+        const nz = scratch.vec.z / r;
+        scratch.vec.x = nx * maxAirR;
+        scratch.vec.z = nz * maxAirR;
+        const outVel = vx * nx + vz * nz;
+        if (outVel > 0) {
+          vx -= 1.2 * outVel * nx;
+          vz -= 1.2 * outVel * nz;
+        }
+        clamped = true;
+      }
+
+      const speed = Math.hypot(vx, vy, vz);
+      if (speed > 3.6) {
+        const cap = 3.6 / speed;
+        vx *= cap;
+        vy *= cap;
+        vz *= cap;
+        clamped = true;
+      }
+
+      if (clamped) {
+        _rapierVec.x = scratch.vec.x;
+        _rapierVec.y = scratch.vec.y;
+        _rapierVec.z = scratch.vec.z;
+        root.localToWorld(scratch.vec);
+        _rapierVec.x = scratch.vec.x;
+        _rapierVec.y = scratch.vec.y;
+        _rapierVec.z = scratch.vec.z;
+        rb.setTranslation(_rapierVec, true);
+        _rapierVel.x = vx;
+        _rapierVel.y = vy;
+        _rapierVel.z = vz;
+        rb.setLinvel(_rapierVel, true);
+        root.worldToLocal(scratch.vec);
+      }
+
+      piece.x = scratch.vec.x;
+      piece.z = scratch.vec.z;
+      piece.liftY = Math.max(0, scratch.vec.y - minLocalY);
+      piece.vx = THREE.MathUtils.clamp(vx, -1.15, 1.15);
+      piece.vy = vy;
+      piece.vz = THREE.MathUtils.clamp(vz, -1.15, 1.15);
+
+      const restLift = spec.isWhole
+        ? computeWholeBowlLift(spec.defId, piece.x, piece.z)
+        : computeBowlLift(piece.x, piece.z);
+      const airAboveBowl = Math.max(0, piece.liftY - restLift);
+
+      if (airAboveBowl > 0.018) {
+        piece.airRotX += piece.vAirRotX * dt;
+        piece.airRotZ += piece.vAirRotZ * dt;
+        piece.rotY += piece.vRotY * dt;
+      } else {
+        piece.airRotX = Math.atan2(
+          Math.sin(piece.airRotX),
+          Math.cos(piece.airRotX)
+        );
+        piece.airRotZ = Math.atan2(
+          Math.sin(piece.airRotZ),
+          Math.cos(piece.airRotZ)
+        );
+        piece.airRotX = THREE.MathUtils.damp(piece.airRotX, 0, 14, dt);
+        piece.airRotZ = THREE.MathUtils.damp(piece.airRotZ, 0, 14, dt);
+        const airRotDamp = Math.exp(-dt * 10);
+        piece.vAirRotX *= airRotDamp;
+        piece.vAirRotZ *= airRotDamp;
+        piece.vRotY *= airRotDamp;
+      }
+
+      const tgtTiltX = THREE.MathUtils.clamp(piece.vz * 0.65, -0.28, 0.28);
+      const tgtTiltZ = THREE.MathUtils.clamp(-piece.vx * 0.65, -0.28, 0.28);
+      piece.tiltX = THREE.MathUtils.damp(piece.tiltX, tgtTiltX, 11, dt);
+      piece.tiltZ = THREE.MathUtils.damp(piece.tiltZ, tgtTiltZ, 11, dt);
+
+      if (speed > maxSpeed) maxSpeed = speed;
+      if (Math.abs(vy) > maxVy) maxVy = Math.abs(vy);
+      if (airAboveBowl > maxHeightAboveBowl) maxHeightAboveBowl = airAboveBowl;
+    }
+
+    // Upload updated 3D matrices immediately on this same frame (zero allocation)
+    for (let m = 0; m < metas.length; m++) {
+      const meta = metas[m];
+      if (meta.isSeasoning) continue;
+      const pieces = physicsMapRef.current.get(meta.item.id);
+      if (!pieces || pieces.length === 0) continue;
+
+      if (meta.mode === 'instanced') {
+        const batch = instancedRefs.current.get(meta.item.id);
+        if (batch) {
+          uploadInstancedMatrices(meta, batch, pieces);
+          dirtyMatrixRef.current.delete(meta.item.id);
+        }
+      } else {
+        const grp = wholeRefs.current.get(meta.item.id);
+        if (grp) {
+          const p = pieces[0];
+          const bowlLift = computeWholeBowlLift(meta.item.defId, p.x, p.z);
+          grp.position.set(p.x, p.baseY + Math.max(bowlLift, p.liftY), p.z);
+          grp.rotation.order = 'YXZ';
+          grp.rotation.set(
+            p.tiltX + p.airRotX,
+            p.rotY,
+            p.tiltZ + p.airRotZ
+          );
+          if (meta.item.defId === 'butter') {
+            grp.scale.setScalar(computeButterMeltScale(liveTempC));
+          }
+          dirtyMatrixRef.current.delete(meta.item.id);
+        }
+      }
+    }
+
+    const st = spoonStateRef.current;
+    const spoonEngaged = st.autoActive || st.dragging;
+    const isVerticallySettled =
+      maxHeightAboveBowl < 0.012 &&
+      (spoonEngaged ? maxVy < 0.06 : maxSpeed < 0.045);
+
+    if (
+      !pendingTossRef.current &&
+      pendingDropIdsRef.current.size === 0 &&
+      isVerticallySettled
+    ) {
+      settleAccumRef.current += dt;
+      if (settleAccumRef.current >= 0.35) {
+        settleAccumRef.current = 0;
+        for (let m = 0; m < metas.length; m++) {
+          const meta = metas[m];
+          if (meta.isSeasoning) continue;
+          const pieces = physicsMapRef.current.get(meta.item.id);
+          if (!pieces) continue;
+          for (let j = 0; j < pieces.length; j++) {
+            pieces[j].liftY = 0;
+            pieces[j].vy = 0;
+            pieces[j].vx = 0;
+            pieces[j].vz = 0;
+            clampPieceInsideRadius(pieces[j], meta.maxR);
+          }
+          dirtyMatrixRef.current.add(meta.item.id);
+        }
+        needsBodySyncRef.current = true;
+        onSettled();
+      }
+    } else {
+      settleAccumRef.current = 0;
+    }
+  });
+
+  return null;
 };
 
 function panVisualEqual(a: VesselState, b: VesselState): boolean {
@@ -384,12 +1140,15 @@ function panVisualEqual(a: VesselState, b: VesselState): boolean {
   ) {
     return false;
   }
-  const hasRawButter = a.items.some((it) => it.defId === 'butter' && it.stage === 'raw');
-  if (hasRawButter) {
-    const aCrossedMelt = a.temperatureC >= 36;
-    const bCrossedMelt = b.temperatureC >= 36;
+  const hasActiveButter = a.items.some(
+    (it) =>
+      it.defId === 'butter' && it.stage !== 'golden' && it.stage !== 'burnt'
+  );
+  if (hasActiveButter) {
+    const aCrossedMelt = a.temperatureC >= BUTTER_MELT_END_C;
+    const bCrossedMelt = b.temperatureC >= BUTTER_MELT_END_C;
     if (aCrossedMelt !== bCrossedMelt) return false;
-    if (Math.round(a.temperatureC * 0.5) !== Math.round(b.temperatureC * 0.5)) return false;
+    if (Math.round(a.temperatureC) !== Math.round(b.temperatureC)) return false;
   }
   for (let i = 0; i < a.items.length; i++) {
     const ia = a.items[i];
@@ -406,7 +1165,8 @@ function panVisualEqual(a: VesselState, b: VesselState): boolean {
     if (isSoftAromaticDef(ia.defId)) {
       if (
         Math.round(ia.cookProgress * 20) !== Math.round(ib.cookProgress * 20) ||
-        Math.round(ia.caramelizeProgress * 20) !== Math.round(ib.caramelizeProgress * 20)
+        Math.round(ia.caramelizeProgress * 20) !==
+          Math.round(ib.caramelizeProgress * 20)
       ) {
         return false;
       }
@@ -427,6 +1187,14 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
     (s) => s.vessels.pan,
     panVisualEqual
   );
+  const timeScale = useKitchenStore((s) => s.timeScale);
+  const basketHintKey = useKitchenStore((s) => {
+    if (s.basket.length === 0) return '0';
+    const active =
+      s.basket.find((b) => b.id === s.activePrepId) ?? s.basket[0];
+    return active ? `${s.basket.length}:${active.id}:${active.defId}` : '0';
+  });
+
   const vessel = vesselProp ?? storePan;
   const emulsion = useMemo(() => computeVesselEmulsion(vessel), [vessel]);
 
@@ -448,18 +1216,33 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
     () => ({
       obj: new THREE.Object3D(),
       vec: new THREE.Vector3(),
+      ray: new THREE.Ray(),
+      invMat: new THREE.Matrix4(),
       colorTarget: new THREE.Color('#d9a441'),
       tint: new THREE.Color(),
     }),
     []
   );
 
+  // Track butter items that have already finished melting at >= 52C so cooling pan never pops them back
+  const meltedButterIdsRef = useRef<Set<string>>(new Set());
+  for (const item of vessel.items) {
+    if (isMeltedButter(item, vessel.temperatureC)) {
+      meltedButterIdsRef.current.add(item.id);
+    }
+  }
+
   // Build render metadata for all physical (non-pure-liquid) vessel items
   const renderMetas = useMemo<ItemRenderMeta[]>(() => {
     const out: ItemRenderMeta[] = [];
     for (const item of vessel.items) {
       if (isPureLiquid(item.defId)) continue;
-      if (isMeltedButter(item, vessel.temperatureC)) continue;
+      if (
+        isMeltedButter(item, vessel.temperatureC) ||
+        meltedButterIdsRef.current.has(item.id)
+      ) {
+        continue;
+      }
 
       const isSeasoning =
         item.defId === 'kosher_salt' || item.defId === 'black_pepper';
@@ -485,7 +1268,11 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
         : isSeasoning || item.cutStyle === 'minced'
           ? 0.65
           : 1.0;
-      const maxR = !isMulti ? (isHeavyWhole ? 0.13 : 0.155) : isSeasoning ? 0.195 : 0.182;
+      const maxR = !isMulti
+        ? getWholeItemMaxR(item.defId)
+        : isSeasoning
+          ? 0.195
+          : 0.182;
       const dissolveScale =
         item.defId === 'kosher_salt' && emulsion.hasSauceBase
           ? Math.max(0.45, 1 - emulsion.mixProgress * 0.52)
@@ -507,19 +1294,60 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
     return out;
   }, [vessel.items, vessel.temperatureC, emulsion]);
 
-  // Compute target sauce puddle radius based on fluid volume + mixProgress
+  // Stabilize Rapier proxy specs so cook/mix progress ticks never recreate colliders
+  const proxyStructureKey = renderMetas
+    .filter((m) => !m.isSeasoning)
+    .map((m) => `${m.item.id}:${m.item.defId}:${m.item.cutStyle}:${m.count}`)
+    .join('|');
+
+  const proxySpecs = useMemo<RapierProxySpec[]>(() => {
+    const specs: RapierProxySpec[] = [];
+    for (const meta of renderMetas) {
+      if (meta.isSeasoning) continue;
+      const radius = getProxyBallRadius(meta);
+      const perPieceMass = meta.mass / Math.max(1, meta.count);
+      for (let i = 0; i < meta.count; i++) {
+        specs.push({
+          key: `${meta.item.id}:${i}`,
+          itemId: meta.item.id,
+          pieceIndex: i,
+          radius,
+          mass: perPieceMass,
+          maxR: meta.maxR,
+          isWhole: meta.mode === 'whole',
+          defId: meta.item.defId,
+        });
+      }
+    }
+    return specs;
+  }, [proxyStructureKey]);
+
+  // Compute target sauce puddle radius based on fluid volume + smooth butter melt + mixProgress
   const targetSauceRadius = useMemo(() => {
     if (!emulsion.hasSauceBase) return 0.14;
     let fluidWeight = 0;
     for (const item of vessel.items) {
       if (item.defId === 'butter') {
-        const meltScale = item.stage === 'raw' && vessel.temperatureC < 36 ? 0.35 : 1;
+        const meltT = THREE.MathUtils.clamp(
+          (vessel.temperatureC - BUTTER_MELT_START_C) /
+            (BUTTER_MELT_END_C - BUTTER_MELT_START_C),
+          0,
+          1
+        );
+        const alreadyMelted =
+          item.stage === 'golden' ||
+          item.stage === 'burnt' ||
+          meltedButterIdsRef.current.has(item.id);
+        const meltScale = alreadyMelted ? 1 : 0.25 + 0.75 * meltT;
         fluidWeight += item.grams * 2.2 * meltScale;
       } else if (item.defId === 'olive_oil') {
         fluidWeight += item.grams * 2.0;
       } else if (item.defId === 'chicken_stock' || item.defId === 'lemon') {
         fluidWeight += item.grams * 0.8;
-      } else if (item.defId === 'tomato' && (item.stage !== 'raw' || item.cookProgress >= 0.25)) {
+      } else if (
+        item.defId === 'tomato' &&
+        (item.stage !== 'raw' || item.cookProgress >= 0.25)
+      ) {
         fluidWeight += item.grams * (0.4 + emulsion.mixProgress * 0.6);
       } else if (
         item.defId === 'yellow_onion' &&
@@ -529,7 +1357,11 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
       }
     }
     const vol = Math.min(1, fluidWeight / 95);
-    return THREE.MathUtils.clamp(0.145 + vol * 0.048 + emulsion.mixProgress * 0.022, 0.14, 0.215);
+    return THREE.MathUtils.clamp(
+      0.145 + vol * 0.048 + emulsion.mixProgress * 0.022,
+      0.14,
+      0.215
+    );
   }, [vessel.items, vessel.temperatureC, emulsion]);
 
   // Persistent physics state keyed by item.id so pieces NEVER snap back after stirring!
@@ -538,17 +1370,46 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
   const instancedRefs = useRef<Map<string, THREE.InstancedMesh>>(new Map());
   const wholeRefs = useRef<Map<string, THREE.Group>>(new Map());
 
+  // Rapier physics orchestration state & refs
+  const [rapierActive, setRapierActive] = useState(false);
+  const rapierActiveRef = useRef(false);
+  rapierActiveRef.current = rapierActive;
+  const rapierReadyRef = useRef(false);
+  const proxyBodyMapRef = useRef<Map<string, RapierRigidBody>>(new Map());
+  const knownItemIdsRef = useRef<Set<string>>(new Set());
+  const hasMountedRef = useRef(false);
+  const pendingDropIdsRef = useRef<Set<string>>(new Set());
+  const pendingTossRef = useRef(false);
+  const needsBodySyncRef = useRef(false);
+
+  const registerProxyBody = useCallback(
+    (key: string, rb: RapierRigidBody | null) => {
+      if (rb) {
+        proxyBodyMapRef.current.set(key, rb);
+      } else {
+        proxyBodyMapRef.current.delete(key);
+      }
+    },
+    []
+  );
+
+  const handleRapierSettled = useCallback(() => {
+    setRapierActive(false);
+  }, []);
+
   // Keep latest props & emulsion accessible to useFrame without re-subscribing
   const latestRef = useRef({
     renderMetas,
     emulsion,
     targetSauceRadius,
+    vesselProp,
     onAutoStirComplete,
   });
   latestRef.current = {
     renderMetas,
     emulsion,
     targetSauceRadius,
+    vesselProp,
     onAutoStirComplete,
   };
 
@@ -559,7 +1420,12 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
     for (const meta of renderMetas) {
       const existing = map.get(meta.item.id);
       if (!existing || existing.length !== meta.count) {
-        map.set(meta.item.id, createInitialPieces(meta, wholeIdx));
+        const isNewDrop =
+          hasMountedRef.current && !knownItemIdsRef.current.has(meta.item.id);
+        map.set(meta.item.id, createInitialPieces(meta, wholeIdx, isNewDrop));
+        if (isNewDrop && !meta.isSeasoning) {
+          pendingDropIdsRef.current.add(meta.item.id);
+        }
       }
       if (meta.mode === 'whole') {
         wholeIdx += 1;
@@ -568,17 +1434,42 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
     }
   }
 
-  // Prune removed item entries cleanly in an effect (StrictMode-safe)
+  // Track mounted/dropped/removed items cleanly in an effect (StrictMode-safe)
   useEffect(() => {
+    hasMountedRef.current = true;
     const activeIds = new Set(renderMetas.map((m) => m.item.id));
+    const allVesselIds = new Set(vessel.items.map((it) => it.id));
+
+    for (const meta of renderMetas) {
+      knownItemIdsRef.current.add(meta.item.id);
+    }
+    for (const id of Array.from(knownItemIdsRef.current)) {
+      if (!allVesselIds.has(id)) {
+        knownItemIdsRef.current.delete(id);
+      }
+    }
+    for (const id of Array.from(meltedButterIdsRef.current)) {
+      if (!allVesselIds.has(id)) {
+        meltedButterIdsRef.current.delete(id);
+      }
+    }
+
     const map = physicsMapRef.current;
     for (const id of Array.from(map.keys())) {
       if (!activeIds.has(id)) {
         map.delete(id);
         dirtyMatrixRef.current.delete(id);
+        pendingDropIdsRef.current.delete(id);
       }
     }
-  }, [renderMetas]);
+
+    if (renderMetas.length === 0) {
+      pendingTossRef.current = false;
+      setRapierActive(false);
+    } else if (pendingDropIdsRef.current.size > 0) {
+      setRapierActive(true);
+    }
+  }, [renderMetas, vessel.items]);
 
   // Expose exact live piece layout & sauce orientation for 1:1 visual transfer onto the dinner plate
   useEffect(() => {
@@ -607,7 +1498,11 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
   }, []);
 
   const uploadInstancedMatrices = useCallback(
-    (meta: ItemRenderMeta, batch: THREE.InstancedMesh, pieces: PiecePhysics[]) => {
+    (
+      meta: ItemRenderMeta,
+      batch: THREE.InstancedMesh,
+      pieces: PiecePhysics[]
+    ) => {
       const { obj } = scratch;
       const pasta = meta.item.defId === 'pasta';
       const onionSlice =
@@ -620,14 +1515,14 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
       for (let i = 0; i < pieces.length; i++) {
         const p = pieces[i];
         const yDrop = meta.isSeasoning ? 0 : (1 - slumpY) * 0.009;
-        const rDist = Math.hypot(p.x, p.z);
-        const bowlLift = Math.max(0, rDist - 0.12) * 0.16;
-        obj.position.set(p.x, p.baseY - yDrop + bowlLift, p.z);
+        const bowlLift = computeBowlLift(p.x, p.z);
+        const effectiveLift = Math.max(bowlLift, p.liftY);
+        obj.position.set(p.x, p.baseY - yDrop + effectiveLift, p.z);
         const basePitch = pasta || onionSlice ? Math.PI * 0.49 : 0;
         obj.rotation.set(
-          basePitch + p.tiltX,
+          basePitch + p.tiltX + p.airRotX,
           p.rotY,
-          ((i % 3) - 1) * 0.06 + p.tiltZ
+          ((i % 3) - 1) * 0.06 + p.tiltZ + p.airRotZ
         );
         obj.scale.set(
           p.scaleX * slumpXZ * dScale,
@@ -668,21 +1563,42 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
     [scratch, uploadInstancedMatrices]
   );
 
-  const registerGroup = useCallback((id: string, group: THREE.Group | null) => {
-    if (group) {
-      wholeRefs.current.set(id, group);
-      const pieces = physicsMapRef.current.get(id);
-      if (pieces && pieces[0]) {
-        group.position.set(pieces[0].x, pieces[0].baseY, pieces[0].z);
-        group.rotation.set(pieces[0].tiltX, pieces[0].rotY, pieces[0].tiltZ);
+  const registerGroup = useCallback(
+    (id: string, group: THREE.Group | null) => {
+      if (group) {
+        wholeRefs.current.set(id, group);
+        const pieces = physicsMapRef.current.get(id);
+        const meta = latestRef.current.renderMetas.find(
+          (m) => m.item.id === id
+        );
+        if (pieces && pieces[0] && meta) {
+          const p = pieces[0];
+          const bowlLift = computeWholeBowlLift(meta.item.defId, p.x, p.z);
+          group.position.set(p.x, p.baseY + Math.max(bowlLift, p.liftY), p.z);
+          group.rotation.order = 'YXZ';
+          group.rotation.set(
+            p.tiltX + p.airRotX,
+            p.rotY,
+            p.tiltZ + p.airRotZ
+          );
+          if (meta.item.defId === 'butter') {
+            const liveTempC = latestRef.current.vesselProp
+              ? latestRef.current.vesselProp.temperatureC
+              : useKitchenStore.getState().vessels.pan.temperatureC;
+            group.scale.setScalar(computeButterMeltScale(liveTempC));
+          } else {
+            group.scale.setScalar(1);
+          }
+        }
+      } else {
+        wholeRefs.current.delete(id);
       }
-    } else {
-      wholeRefs.current.delete(id);
-    }
-  }, []);
+    },
+    []
+  );
 
   // Spoon motion, drag state, and swirl physics refs
-  const spoonStateRef = useRef({
+  const spoonStateRef = useRef<SpoonState>({
     sx: 0.14,
     sz: 0.04,
     svx: 0,
@@ -708,7 +1624,11 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
 
   const lastStirPulseRef = useRef(stirPulse);
   const lastStirSeqRef = useRef(useKitchenStore.getState().stirSeq);
-  const lastPanStirCountRef = useRef(useKitchenStore.getState().vessels.pan.stirCount);
+  const lastTossSeqRef = useRef(useKitchenStore.getState().tossSeq);
+  const lastPanStirCountRef = useRef(
+    useKitchenStore.getState().vessels.pan.stirCount
+  );
+
   useEffect(() => {
     if (stirPulse !== undefined && stirPulse !== lastStirPulseRef.current) {
       lastStirPulseRef.current = stirPulse;
@@ -726,21 +1646,54 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
     }
   }, [stirPulse]);
 
+  const computeSkilletHoverHint = useCallback((): {
+    hint: string;
+    cursor: string;
+  } => {
+    const k = useKitchenStore.getState();
+    if (k.basket.length > 0) {
+      const active =
+        k.basket.find((b) => b.id === k.activePrepId) ?? k.basket[0] ?? null;
+      const activeName = active
+        ? INGREDIENTS[active.defId]?.name ?? 'prepped item'
+        : 'prepped item';
+      return {
+        hint: `Click Skillet to drop ${activeName} in (or drag to stir)`,
+        cursor: 'pointer',
+      };
+    }
+    return {
+      hint: 'Drag across skillet to stir • click to auto-stir • double-click to toss',
+      cursor: 'grab',
+    };
+  }, []);
+
   const stopDragging = useCallback(() => {
     const st = spoonStateRef.current;
     if (!st.dragging) return;
     st.dragging = false;
-    document.body.style.cursor = st.hovered ? 'grab' : 'auto';
-  }, []);
+    if (st.hovered) {
+      const { hint, cursor } = computeSkilletHoverHint();
+      document.body.style.cursor = cursor;
+      if (useUiStore.getState().screen === 'creative') {
+        useUiStore.getState().setHoverHint(hint);
+      }
+    } else {
+      document.body.style.cursor = 'auto';
+      useUiStore.getState().setHoverHint(null);
+    }
+  }, [computeSkilletHoverHint]);
 
-  // End drag reliably if pointer is released outside the skillet or when disabled/empty
+  // End drag reliably if pointer is released outside the canvas or when disabled/empty
   useEffect(() => {
     const onWindowPointerUp = () => stopDragging();
     window.addEventListener('pointerup', onWindowPointerUp);
     window.addEventListener('pointercancel', onWindowPointerUp);
+    window.addEventListener('lostpointercapture', onWindowPointerUp);
     return () => {
       window.removeEventListener('pointerup', onWindowPointerUp);
       window.removeEventListener('pointercancel', onWindowPointerUp);
+      window.removeEventListener('lostpointercapture', onWindowPointerUp);
       if (spoonStateRef.current.hovered || spoonStateRef.current.dragging) {
         document.body.style.cursor = 'auto';
       }
@@ -756,23 +1709,57 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
         document.body.style.cursor = 'auto';
         useUiStore.getState().setHoverHint(null);
       }
+      return;
     }
-  }, [enabled, vessel.items.length]);
+    const st = spoonStateRef.current;
+    if (st.hovered && useUiStore.getState().screen === 'creative') {
+      const { hint, cursor } = computeSkilletHoverHint();
+      document.body.style.cursor = st.dragging ? 'grabbing' : cursor;
+      useUiStore.getState().setHoverHint(hint);
+    }
+  }, [enabled, vessel.items.length, basketHintKey, computeSkilletHoverHint]);
 
   const getLocalClampedPoint = useCallback(
-    (worldPoint: THREE.Vector3): [number, number] | null => {
+    (
+      worldPoint: THREE.Vector3,
+      ray?: THREE.Ray
+    ): [number, number] | null => {
       const root = rootGroupRef.current;
       if (!root) return null;
-      const local = root.worldToLocal(scratch.vec.copy(worldPoint));
-      let lx = local.x;
-      let lz = local.z;
-      const len = Math.hypot(lx, lz);
+
+      let lx: number;
+      let lz: number;
+      let usedRay = false;
+
+      // Project live ray onto skillet horizontal plane so captured pointer drags track smoothly outside INTERACT_RADIUS
+      if (ray) {
+        scratch.invMat.copy(root.matrixWorld).invert();
+        scratch.ray.copy(ray).applyMatrix4(scratch.invMat);
+        if (Math.abs(scratch.ray.direction.y) > 1e-4) {
+          const t =
+            (INTERACT_PLANE_Y - scratch.ray.origin.y) /
+            scratch.ray.direction.y;
+          if (t > 0) {
+            lx = scratch.ray.origin.x + scratch.ray.direction.x * t;
+            lz = scratch.ray.origin.z + scratch.ray.direction.z * t;
+            usedRay = true;
+          }
+        }
+      }
+
+      if (!usedRay) {
+        const local = root.worldToLocal(scratch.vec.copy(worldPoint));
+        lx = local.x;
+        lz = local.z;
+      }
+
+      const len = Math.hypot(lx!, lz!);
       if (len > SPOON_MAX_RADIUS) {
         const s = SPOON_MAX_RADIUS / len;
-        lx *= s;
-        lz *= s;
+        lx = lx! * s;
+        lz = lz! * s;
       }
-      return [lx, lz];
+      return [lx!, lz!];
     },
     [scratch]
   );
@@ -783,27 +1770,29 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
       e.stopPropagation();
       const st = spoonStateRef.current;
       st.hovered = true;
-      document.body.style.cursor = st.dragging ? 'grabbing' : 'grab';
-      useUiStore.getState().setHoverHint('Drag across skillet to stir with wooden spoon');
+      const { hint, cursor } = computeSkilletHoverHint();
+      document.body.style.cursor = st.dragging ? 'grabbing' : cursor;
+      useUiStore.getState().setHoverHint(hint);
     },
-    [enabled]
+    [enabled, computeSkilletHoverHint]
   );
 
   const handlePlanePointerOut = useCallback((e: ThreeEvent<PointerEvent>) => {
     e.stopPropagation();
     const st = spoonStateRef.current;
     st.hovered = false;
-    if (st.dragging) {
-      st.dragging = false;
+    if (!st.dragging) {
+      document.body.style.cursor = 'auto';
+      useUiStore.getState().setHoverHint(null);
     }
-    document.body.style.cursor = 'auto';
-    useUiStore.getState().setHoverHint(null);
   }, []);
 
   const handlePlanePointerDown = useCallback(
     (e: ThreeEvent<PointerEvent>) => {
+      if (!enabled || useUiStore.getState().screen !== 'creative') return;
       e.stopPropagation();
-      const local = getLocalClampedPoint(e.point);
+      (e.target as HTMLElement | null)?.setPointerCapture?.(e.pointerId);
+      const local = getLocalClampedPoint(e.point, e.ray);
       if (!local) return;
       const [lx, lz] = local;
       const st = spoonStateRef.current;
@@ -824,7 +1813,7 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
       }
       document.body.style.cursor = 'grabbing';
     },
-    [getLocalClampedPoint]
+    [enabled, getLocalClampedPoint]
   );
 
   const handlePlanePointerMove = useCallback(
@@ -832,7 +1821,7 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
       const st = spoonStateRef.current;
       if (!st.dragging) return;
       e.stopPropagation();
-      const local = getLocalClampedPoint(e.point);
+      const local = getLocalClampedPoint(e.point, e.ray);
       if (!local) return;
       st.dragTotalTravel += Math.hypot(
         local[0] - st.dragTargetX,
@@ -847,6 +1836,11 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
   const handlePlanePointerUp = useCallback(
     (e: ThreeEvent<PointerEvent>) => {
       e.stopPropagation();
+      try {
+        (e.target as HTMLElement | null)?.releasePointerCapture?.(e.pointerId);
+      } catch {
+        // Ignore if pointer capture was already released by the browser
+      }
       const st = spoonStateRef.current;
       const wasClick = st.dragging && st.dragTotalTravel < 0.035;
       stopDragging();
@@ -857,6 +1851,34 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
     [stopDragging, onQuickClick]
   );
 
+  const handlePlanePointerCancel = useCallback(
+    (e: ThreeEvent<PointerEvent>) => {
+      e.stopPropagation();
+      try {
+        (e.target as HTMLElement | null)?.releasePointerCapture?.(e.pointerId);
+      } catch {
+        // Ignore if pointer capture was already released
+      }
+      stopDragging();
+    },
+    [stopDragging]
+  );
+
+  const handlePlaneDoubleClick = useCallback(
+    (e: ThreeEvent<MouseEvent>) => {
+      if (!enabled || useUiStore.getState().screen !== 'creative') return;
+      e.stopPropagation();
+      const k = useKitchenStore.getState();
+      if (k.vessels.pan.items.length === 0) return;
+
+      const st = spoonStateRef.current;
+      st.autoActive = false;
+      lastStirSeqRef.current = k.stirSeq;
+      k.tossSkillet('pan');
+    },
+    [enabled]
+  );
+
   useFrame((_, rawDelta) => {
     const dt = Math.min(Math.max(rawDelta, 0.001), 0.05);
     const st = spoonStateRef.current;
@@ -864,11 +1886,51 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
       renderMetas: metas,
       emulsion: emul,
       targetSauceRadius: tgtSauceR,
+      vesselProp: vProp,
       onAutoStirComplete: autoCompleteCb,
     } = latestRef.current;
 
-    // Detect imperative auto-stir button/click events for the skillet without React prop re-renders
     const kitchenState = useKitchenStore.getState();
+    const isPausedSim = kitchenState.timeScale === 0;
+    const liveTempC = vProp ? vProp.temperatureC : kitchenState.vessels.pan.temperatureC;
+
+    // Detect sauté toss trigger (double-click or imperative store tossSkillet())
+    if (kitchenState.tossSeq !== lastTossSeqRef.current) {
+      lastTossSeqRef.current = kitchenState.tossSeq;
+      if (enabled && !isPausedSim && metas.length > 0) {
+        st.autoActive = false;
+        pendingTossRef.current = true;
+        needsBodySyncRef.current = true;
+        setRapierActive(true);
+
+        // Also kick analytical/seasoning pieces (and fallback if Rapier WASM is still initializing)
+        for (let m = 0; m < metas.length; m++) {
+          const meta = metas[m];
+          const pieces = physicsMapRef.current.get(meta.item.id);
+          if (!pieces) continue;
+          const runFallback = meta.isSeasoning || !rapierReadyRef.current;
+          if (!runFallback) continue;
+          for (let i = 0; i < pieces.length; i++) {
+            const p = pieces[i];
+            const r = Math.hypot(p.x, p.z);
+            const nx = r > 0.002 ? p.x / r : Math.cos(p.seed * Math.PI * 2);
+            const nz = r > 0.002 ? p.z / r : Math.sin(p.seed * Math.PI * 2);
+            const tx = -nz;
+            const tz = nx;
+            p.liftY = Math.max(p.liftY, 0.005);
+            p.vy = (meta.isSeasoning ? 1.48 : 1.52) + p.seed * 0.36;
+            p.vx += -nx * (0.28 + r * 0.8) + tx * (0.2 + (p.seed - 0.5) * 0.2);
+            p.vz += -nz * (0.28 + r * 0.8) + tz * (0.2 + (p.seed - 0.5) * 0.2);
+            if (!meta.isSeasoning) {
+              p.vAirRotX = (8 + p.seed * 4) * (p.seed > 0.5 ? 1 : -1);
+              p.vAirRotZ = 4.5 * (i % 2 === 0 ? 1 : -1);
+            }
+          }
+        }
+      }
+    }
+
+    // Detect imperative auto-stir button/click events for the skillet without React prop re-renders
     const panStirCount = kitchenState.vessels.pan.stirCount;
     if (kitchenState.stirSeq !== lastStirSeqRef.current) {
       lastStirSeqRef.current = kitchenState.stirSeq;
@@ -952,7 +2014,11 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
         pivot.visible = true;
         const pEase = 1 - Math.pow(1 - st.presence, 3);
         const bowlY = THREE.MathUtils.lerp(SPOON_LIFT_Y, SPOON_FLOOR_Y, pEase);
-        const scalePop = THREE.MathUtils.lerp(0.62, 1, THREE.MathUtils.smoothstep(st.presence, 0, 0.75));
+        const scalePop = THREE.MathUtils.lerp(
+          0.62,
+          1,
+          THREE.MathUtils.smoothstep(st.presence, 0, 0.75)
+        );
         pivot.position.set(st.sx, bowlY, st.sz);
         pivot.scale.setScalar(scalePop);
 
@@ -977,16 +2043,31 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
     if (spoonInFood && spoonSpeed > 0.015) {
       const angMom = st.sx * st.svz - st.sz * st.svx;
       const targetSwirl = THREE.MathUtils.clamp(angMom * 4.2, -6.5, 6.5);
-      st.swirlAngularVel = THREE.MathUtils.damp(st.swirlAngularVel, targetSwirl, 6.5, dt);
+      st.swirlAngularVel = THREE.MathUtils.damp(
+        st.swirlAngularVel,
+        targetSwirl,
+        6.5,
+        dt
+      );
     } else {
       st.swirlAngularVel *= Math.exp(-dt * (1.8 + emul.viscosity * 3.0));
       if (Math.abs(st.swirlAngularVel) < 0.005) st.swirlAngularVel = 0;
     }
 
     const targetOpacity = emul.hasSauceBase ? emul.sauceOpacity : 0;
-    st.sauceOpacity = THREE.MathUtils.damp(st.sauceOpacity, targetOpacity, 5.5, dt);
+    st.sauceOpacity = THREE.MathUtils.damp(
+      st.sauceOpacity,
+      targetOpacity,
+      5.5,
+      dt
+    );
     st.sauceRadius = THREE.MathUtils.damp(st.sauceRadius, tgtSauceR, 4.5, dt);
-    st.sauceGloss = THREE.MathUtils.damp(st.sauceGloss, emul.sauceGloss, 5.0, dt);
+    st.sauceGloss = THREE.MathUtils.damp(
+      st.sauceGloss,
+      emul.sauceGloss,
+      5.0,
+      dt
+    );
 
     if (sauceGroupRef.current && sauceMatRef.current) {
       const visible = st.sauceOpacity > 0.008;
@@ -995,20 +2076,37 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
         sauceGroupRef.current.scale.set(st.sauceRadius, 1, st.sauceRadius);
         sauceGroupRef.current.rotation.y += st.swirlAngularVel * dt * 0.55;
         scratch.colorTarget.set(emul.sauceColor);
-        sauceMatRef.current.color.lerp(scratch.colorTarget, 1 - Math.exp(-dt * 6));
+        sauceMatRef.current.color.lerp(
+          scratch.colorTarget,
+          1 - Math.exp(-dt * 6)
+        );
         sauceMatRef.current.opacity = st.sauceOpacity;
         sauceMatRef.current.clearcoat = st.sauceGloss;
-        sauceMatRef.current.roughness = THREE.MathUtils.lerp(0.32, 0.08, st.sauceGloss);
+        sauceMatRef.current.roughness = THREE.MathUtils.lerp(
+          0.32,
+          0.08,
+          st.sauceGloss
+        );
       }
     }
 
-    // 3. Step Per-Piece 2D Wake & Viscous Swirl Physics
+    // 3. Step Per-Piece 2D Wake, Viscous Swirl, & Analytical Seasoning / Fallback Physics
+    const rapierDrivingSolids =
+      enabled && !isPausedSim && rapierReadyRef.current && rapierActiveRef.current;
+
     const visc = emul.viscosity;
     const linearDamp = Math.exp(-dt * (3.4 + visc * 4.2));
     const rotDamp = Math.exp(-dt * (4.0 + visc * 3.6));
+    const airRotDamp = Math.exp(-dt * 10);
     const swirlFactor = 0.3 + (1 - visc) * 0.24;
 
-    for (const meta of metas) {
+    let anyItemMoving = false;
+
+    for (let m = 0; m < metas.length; m++) {
+      const meta = metas[m];
+      // When Rapier is driving non-seasoning solids, SkilletRapierController updates & uploads them
+      if (rapierDrivingSolids && !meta.isSeasoning) continue;
+
       const pieces = physicsMapRef.current.get(meta.item.id);
       if (!pieces || pieces.length === 0) continue;
 
@@ -1020,152 +2118,298 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
       for (let i = 0; i < pieces.length; i++) {
         const p = pieces[i];
 
-        // A. Spoon bowl wake push + outward radial parting
-        if (spoonInFood) {
-          const dx = p.x - st.sx;
-          const dz = p.z - st.sz;
-          const dist = Math.hypot(dx, dz);
-          if (dist < WAKE_RADIUS) {
-            const falloff = 1 - dist / WAKE_RADIUS;
-            const nx = dist > 0.0001 ? dx / dist : Math.cos(p.seed * Math.PI * 2);
-            const nz = dist > 0.0001 ? dz / dist : Math.sin(p.seed * Math.PI * 2);
-
-            const wakeWeight = wakeCouplingBase * falloff * 0.72;
-            p.vx += (st.svx * 0.65 - p.vx) * wakeWeight;
-            p.vz += (st.svz * 0.65 - p.vz) * wakeWeight;
-
-            // Radial outward parting impulse so pieces cleanly part around the bowl
-            const corePush = dist < 0.065 ? (0.065 - dist) * 14.5 : 0;
-            const partAccel =
-              (0.36 + Math.min(spoonSpeed, 1.5) * 0.48 + corePush) *
-              falloff *
-              invMass;
-            p.vx += nx * partAccel * dt * 8.2;
-            p.vz += nz * partAccel * dt * 8.2;
-
-            // Tumble spin torque around vertical axis
-            const torque = (st.svx * nz - st.svz * nx) * falloff * 5.2 * invMass;
-            p.vRotY += torque * dt * 6.0;
+        if (!isPausedSim) {
+          // Ballistic vertical gravity for seasoning drops/tosses & pre-WASM fallback
+          if (p.liftY > 0 || p.vy !== 0) {
+            p.vy -= 9.81 * dt;
+            p.liftY += p.vy * dt;
+            if (p.liftY <= 0) {
+              p.liftY = 0;
+              if (p.vy < -0.55) {
+                p.vy = -p.vy * 0.18;
+              } else {
+                p.vy = 0;
+              }
+            }
           }
-        }
 
-        // B. Global viscous circular swirl from spoon angular momentum
-        if (Math.abs(st.swirlAngularVel) > 0.01) {
-          const r = Math.hypot(p.x, p.z);
-          if (r > 0.012) {
-            const tx = -p.z / r;
-            const tz = p.x / r;
-            const targetSwirlSpeed =
-              st.swirlAngularVel * Math.min(r, 0.22) * swirlFactor;
-            p.vx += (tx * targetSwirlSpeed - p.vx * 0.12) * swirlCoupling;
-            p.vz += (tz * targetSwirlSpeed - p.vz * 0.12) * swirlCoupling;
-            p.vRotY += st.swirlAngularVel * 0.18 * dt;
+          if (p.liftY > 0.018 && !meta.isSeasoning) {
+            p.airRotX += p.vAirRotX * dt;
+            p.airRotZ += p.vAirRotZ * dt;
+          } else if (
+            p.airRotX !== 0 ||
+            p.airRotZ !== 0 ||
+            p.vAirRotX !== 0 ||
+            p.vAirRotZ !== 0
+          ) {
+            p.airRotX = Math.atan2(Math.sin(p.airRotX), Math.cos(p.airRotX));
+            p.airRotZ = Math.atan2(Math.sin(p.airRotZ), Math.cos(p.airRotZ));
+            p.airRotX = THREE.MathUtils.damp(p.airRotX, 0, 14, dt);
+            p.airRotZ = THREE.MathUtils.damp(p.airRotZ, 0, 14, dt);
+            p.vAirRotX *= airRotDamp;
+            p.vAirRotZ *= airRotDamp;
+            if (Math.abs(p.airRotX) < 0.001) {
+              p.airRotX = 0;
+              p.vAirRotX = 0;
+            }
+            if (Math.abs(p.airRotZ) < 0.001) {
+              p.airRotZ = 0;
+              p.vAirRotZ = 0;
+            }
           }
-        }
 
-        // C. Viscous damping & speed safety clamp
-        p.vx *= linearDamp;
-        p.vz *= linearDamp;
-        p.vRotY *= rotDamp;
+          // A. Spoon bowl wake push + outward radial parting
+          if (spoonInFood) {
+            const dx = p.x - st.sx;
+            const dz = p.z - st.sz;
+            const dist = Math.hypot(dx, dz);
+            if (dist < WAKE_RADIUS) {
+              const falloff = 1 - dist / WAKE_RADIUS;
+              const nx =
+                dist > 0.0001 ? dx / dist : Math.cos(p.seed * Math.PI * 2);
+              const nz =
+                dist > 0.0001 ? dz / dist : Math.sin(p.seed * Math.PI * 2);
 
-        const speed = Math.hypot(p.vx, p.vz);
-        if (speed > 1.15) {
-          const cap = 1.15 / speed;
-          p.vx *= cap;
-          p.vz *= cap;
-        }
-        if (speed < 0.0005 && !spoonInFood && Math.abs(st.swirlAngularVel) < 0.01) {
-          p.vx = 0;
-          p.vz = 0;
-        }
-        if (Math.abs(p.vRotY) < 0.002 && !spoonInFood) {
-          p.vRotY = 0;
-        }
+              const wakeWeight = wakeCouplingBase * falloff * 0.72;
+              p.vx += (st.svx * 0.65 - p.vx) * wakeWeight;
+              p.vz += (st.svz * 0.65 - p.vz) * wakeWeight;
 
-        // D. Integrate XZ position & yaw
-        p.x += p.vx * dt;
-        p.z += p.vz * dt;
-        p.rotY += p.vRotY * dt;
+              // Radial outward parting impulse so pieces cleanly part around the bowl
+              const corePush = dist < 0.065 ? (0.065 - dist) * 14.5 : 0;
+              const partAccel =
+                (0.36 + Math.min(spoonSpeed, 1.5) * 0.48 + corePush) *
+                falloff *
+                invMass;
+              p.vx += nx * partAccel * dt * 8.2;
+              p.vz += nz * partAccel * dt * 8.2;
 
-        // E. Soft circular rim containment (r <= maxR <= 0.27)
-        const rNext = Math.hypot(p.x, p.z);
-        const softMargin = meta.maxR - 0.022;
-        if (rNext > softMargin && rNext > 0.0001) {
-          const nx = p.x / rNext;
-          const nz = p.z / rNext;
-          const pen = rNext - softMargin;
-          p.vx -= nx * pen * 16 * dt;
-          p.vz -= nz * pen * 16 * dt;
-          if (rNext > meta.maxR) {
-            p.x = nx * meta.maxR;
-            p.z = nz * meta.maxR;
-            const outVel = p.vx * nx + p.vz * nz;
-            if (outVel > 0) {
-              p.vx -= 1.25 * outVel * nx;
-              p.vz -= 1.25 * outVel * nz;
+              // Tumble spin torque around vertical axis
+              const torque =
+                (st.svx * nz - st.svz * nx) * falloff * 5.2 * invMass;
+              p.vRotY += torque * dt * 6.0;
+            }
+          }
+
+          // B. Global viscous circular swirl from spoon angular momentum
+          if (Math.abs(st.swirlAngularVel) > 0.01) {
+            const r = Math.hypot(p.x, p.z);
+            if (r > 0.012) {
+              const tx = -p.z / r;
+              const tz = p.x / r;
+              const targetSwirlSpeed =
+                st.swirlAngularVel * Math.min(r, 0.22) * swirlFactor;
+              p.vx += (tx * targetSwirlSpeed - p.vx * 0.12) * swirlCoupling;
+              p.vz += (tz * targetSwirlSpeed - p.vz * 0.12) * swirlCoupling;
+              p.vRotY += st.swirlAngularVel * 0.18 * dt;
+            }
+          }
+
+          // C. Viscous damping & speed safety clamp
+          p.vx *= linearDamp;
+          p.vz *= linearDamp;
+          p.vRotY *= rotDamp;
+
+          const speed = Math.hypot(p.vx, p.vz);
+          if (speed > 1.15) {
+            const cap = 1.15 / speed;
+            p.vx *= cap;
+            p.vz *= cap;
+          }
+          if (
+            speed < 0.0005 &&
+            !spoonInFood &&
+            Math.abs(st.swirlAngularVel) < 0.01
+          ) {
+            p.vx = 0;
+            p.vz = 0;
+          }
+          if (Math.abs(p.vRotY) < 0.002 && !spoonInFood) {
+            p.vRotY = 0;
+          }
+
+          // D. Integrate XZ position & yaw
+          p.x += p.vx * dt;
+          p.z += p.vz * dt;
+          p.rotY += p.vRotY * dt;
+
+          // E. Soft circular rim containment
+          const rNext = Math.hypot(p.x, p.z);
+          const softMargin = meta.maxR - 0.022;
+          if (rNext > softMargin && rNext > 0.0001) {
+            const nx = p.x / rNext;
+            const nz = p.z / rNext;
+            const pen = rNext - softMargin;
+            p.vx -= nx * pen * 16 * dt;
+            p.vz -= nz * pen * 16 * dt;
+            if (rNext > meta.maxR) {
+              p.x = nx * meta.maxR;
+              p.z = nz * meta.maxR;
+              const outVel = p.vx * nx + p.vz * nz;
+              if (outVel > 0) {
+                p.vx -= 1.25 * outVel * nx;
+                p.vz -= 1.25 * outVel * nz;
+              }
+            }
+          }
+
+          // F. Dynamic tumble tilt while moving, relaxing smoothly at rest
+          const tgtTiltX = THREE.MathUtils.clamp(p.vz * 0.85, -0.35, 0.35);
+          const tgtTiltZ = THREE.MathUtils.clamp(-p.vx * 0.85, -0.35, 0.35);
+          p.tiltX = THREE.MathUtils.damp(p.tiltX, tgtTiltX, 11, dt);
+          p.tiltZ = THREE.MathUtils.damp(p.tiltZ, tgtTiltZ, 11, dt);
+          if (Math.abs(p.tiltX) < 0.0008 && speed === 0) p.tiltX = 0;
+          if (Math.abs(p.tiltZ) < 0.0008 && speed === 0) p.tiltZ = 0;
+
+          const pieceMotion = Math.max(
+            speed,
+            Math.abs(p.vy),
+            p.liftY,
+            Math.abs(p.vRotY) * 0.04,
+            Math.abs(p.tiltX) * 0.1,
+            Math.abs(p.tiltZ) * 0.1,
+            Math.abs(p.airRotX) * 0.1,
+            Math.abs(p.airRotZ) * 0.1
+          );
+          if (pieceMotion > maxMotion) maxMotion = pieceMotion;
+        }
+      }
+
+      if (maxMotion > 0.001) {
+        dirtyMatrixRef.current.add(meta.item.id);
+        anyItemMoving = true;
+      }
+    }
+
+    // 3b. Cross-item & same-item solid separation in settled 2D solver (zero allocations)
+    if (!rapierDrivingSolids && !isPausedSim && metas.length > 0) {
+      const minOverlap = anyItemMoving || spoonInFood ? 0.001 : 0.003;
+      const pushGain = anyItemMoving || spoonInFood ? 0.25 : 0.2;
+      for (let iter = 0; iter < 2; iter++) {
+        for (let mA = 0; mA < metas.length; mA++) {
+          const metaA = metas[mA];
+          if (metaA.isSeasoning) continue;
+          const piecesA = physicsMapRef.current.get(metaA.item.id);
+          if (!piecesA || piecesA.length === 0) continue;
+          const radA = getPieceSeparationRadius(metaA, liveTempC);
+          if (radA <= 0) continue;
+          const invMassA = 1 / metaA.mass;
+
+          for (let mB = mA; mB < metas.length; mB++) {
+            const metaB = metas[mB];
+            if (metaB.isSeasoning) continue;
+            const piecesB = physicsMapRef.current.get(metaB.item.id);
+            if (!piecesB || piecesB.length === 0) continue;
+            const radB = getPieceSeparationRadius(metaB, liveTempC);
+            if (radB <= 0) continue;
+
+            const minSep = radA + radB;
+            const minSepSq = minSep * minSep;
+            const invMassB = 1 / metaB.mass;
+            const invMassSum = invMassA + invMassB;
+            const wA = invMassA / invMassSum;
+            const wB = invMassB / invMassSum;
+            const sameItem = mA === mB;
+
+            for (let i = 0; i < piecesA.length; i++) {
+              const a = piecesA[i];
+              const jStart = sameItem ? i + 1 : 0;
+              for (let j = jStart; j < piecesB.length; j++) {
+                const b = piecesB[j];
+                const dx = b.x - a.x;
+                const dz = b.z - a.z;
+                const dSq = dx * dx + dz * dz;
+                if (dSq < minSepSq) {
+                  let d = Math.sqrt(dSq);
+                  let nx: number;
+                  let nz: number;
+                  if (d > 0.0001) {
+                    nx = dx / d;
+                    nz = dz / d;
+                  } else {
+                    const ang =
+                      (a.seed + b.seed) * Math.PI * 2 + i * 1.1 + j * 0.7;
+                    nx = Math.cos(ang);
+                    nz = Math.sin(ang);
+                    d = 0;
+                  }
+                  const overlap = minSep - d;
+                  if (overlap > minOverlap) {
+                    const prevAx = a.x;
+                    const prevAz = a.z;
+                    const prevBx = b.x;
+                    const prevBz = b.z;
+
+                    const push = Math.min(overlap * pushGain, 0.014);
+                    a.x -= nx * push * wA;
+                    a.z -= nz * push * wA;
+                    b.x += nx * push * wB;
+                    b.z += nz * push * wB;
+
+                    clampPieceInsideRadius(a, metaA.maxR);
+                    clampPieceInsideRadius(b, metaB.maxR);
+
+                    if (
+                      Math.hypot(a.x - prevAx, a.z - prevAz) > 0.0004
+                    ) {
+                      dirtyMatrixRef.current.add(metaA.item.id);
+                    }
+                    if (
+                      Math.hypot(b.x - prevBx, b.z - prevBz) > 0.0004
+                    ) {
+                      dirtyMatrixRef.current.add(metaB.item.id);
+                    }
+                  }
+                }
+              }
             }
           }
         }
-
-        // F. Dynamic tumble tilt while moving, relaxing smoothly at rest
-        const tgtTiltX = THREE.MathUtils.clamp(p.vz * 0.85, -0.35, 0.35);
-        const tgtTiltZ = THREE.MathUtils.clamp(-p.vx * 0.85, -0.35, 0.35);
-        p.tiltX = THREE.MathUtils.damp(p.tiltX, tgtTiltX, 11, dt);
-        p.tiltZ = THREE.MathUtils.damp(p.tiltZ, tgtTiltZ, 11, dt);
-        if (Math.abs(p.tiltX) < 0.0008 && speed === 0) p.tiltX = 0;
-        if (Math.abs(p.tiltZ) < 0.0008 && speed === 0) p.tiltZ = 0;
-
-        const pieceMotion = Math.max(
-          speed,
-          Math.abs(p.vRotY) * 0.04,
-          Math.abs(p.tiltX) * 0.1,
-          Math.abs(p.tiltZ) * 0.1
-        );
-        if (pieceMotion > maxMotion) maxMotion = pieceMotion;
       }
+    }
 
-      // Light same-item piece de-clumping only while moving so pieces stay evenly mixed
-      if (meta.mode === 'instanced' && !meta.isSeasoning && maxMotion > 0.015) {
-        const minSep = meta.item.cutStyle === 'minced' ? 0.022 : 0.036;
-        const minSepSq = minSep * minSep;
-        for (let i = 0; i < pieces.length; i++) {
-          const a = pieces[i];
-          for (let j = i + 1; j < pieces.length; j++) {
-            const b = pieces[j];
-            const dx = b.x - a.x;
-            const dz = b.z - a.z;
-            const dSq = dx * dx + dz * dz;
-            if (dSq > 0.000001 && dSq < minSepSq) {
-              const d = Math.sqrt(dSq);
-              const push = (minSep - d) * 0.22;
-              const nx = dx / d;
-              const nz = dz / d;
-              a.x -= nx * push;
-              a.z -= nz * push;
-              b.x += nx * push;
-              b.z += nz * push;
-            }
-          }
-        }
-      }
+    // 4. Upload matrices ONLY when dirty flag is set (or moving)
+    for (let m = 0; m < metas.length; m++) {
+      const meta = metas[m];
+      if (rapierDrivingSolids && !meta.isSeasoning) continue;
 
-      // 4. Upload matrices ONLY when pieces have velocity > 0.001 or dirty flag is set
       const isDirty = dirtyMatrixRef.current.has(meta.item.id);
-      if (maxMotion > 0.001 || isDirty) {
-        if (meta.mode === 'instanced') {
-          const batch = instancedRefs.current.get(meta.item.id);
-          if (batch) {
-            uploadInstancedMatrices(meta, batch, pieces);
-            if (isDirty) dirtyMatrixRef.current.delete(meta.item.id);
+      if (meta.mode === 'whole' && meta.item.defId === 'butter') {
+        const grp = wholeRefs.current.get(meta.item.id);
+        if (grp) {
+          const targetScale = computeButterMeltScale(liveTempC);
+          if (Math.abs(grp.scale.x - targetScale) > 0.0005) {
+            grp.scale.setScalar(targetScale);
           }
-        } else {
-          const grp = wholeRefs.current.get(meta.item.id);
-          if (grp) {
-            const p = pieces[0];
-            grp.position.set(p.x, p.baseY, p.z);
-            grp.rotation.set(p.tiltX, p.rotY, p.tiltZ);
-            if (isDirty) dirtyMatrixRef.current.delete(meta.item.id);
+        }
+      }
+
+      if (!isDirty) continue;
+
+      const pieces = physicsMapRef.current.get(meta.item.id);
+      if (!pieces || pieces.length === 0) continue;
+
+      if (meta.mode === 'instanced') {
+        const batch = instancedRefs.current.get(meta.item.id);
+        if (batch) {
+          uploadInstancedMatrices(meta, batch, pieces);
+          dirtyMatrixRef.current.delete(meta.item.id);
+        }
+      } else {
+        const grp = wholeRefs.current.get(meta.item.id);
+        if (grp) {
+          const p = pieces[0];
+          const bowlLift = computeWholeBowlLift(meta.item.defId, p.x, p.z);
+          grp.position.set(p.x, p.baseY + Math.max(bowlLift, p.liftY), p.z);
+          grp.rotation.order = 'YXZ';
+          grp.rotation.set(
+            p.tiltX + p.airRotX,
+            p.rotY,
+            p.tiltZ + p.airRotZ
+          );
+          if (meta.item.defId === 'butter') {
+            grp.scale.setScalar(computeButterMeltScale(liveTempC));
           }
+          dirtyMatrixRef.current.delete(meta.item.id);
         }
       }
     }
@@ -1173,6 +2417,49 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
 
   return (
     <group ref={rootGroupRef}>
+      {/* Lightweight Rapier 3D Drop & Sauté Toss World (paused when disabled, timeScale === 0, or settled) */}
+      <Suspense fallback={null}>
+        <Physics
+          gravity={[0, -9.81, 0]}
+          paused={!enabled || timeScale === 0 || !rapierActive}
+          timeStep={1 / 60}
+          numSolverIterations={4}
+          maxCcdSubsteps={2}
+          colliders={false}
+        >
+          <SkilletBowlCollider />
+          {proxySpecs.map((spec) => (
+            <SkilletProxyBody
+              key={spec.key}
+              spec={spec}
+              registerBody={registerProxyBody}
+              physicsMapRef={physicsMapRef}
+            />
+          ))}
+          <SkilletRapierController
+            enabled={enabled}
+            rapierActive={rapierActive}
+            timeScale={timeScale}
+            proxySpecs={proxySpecs}
+            proxyBodyMapRef={proxyBodyMapRef}
+            pendingDropIdsRef={pendingDropIdsRef}
+            pendingTossRef={pendingTossRef}
+            needsBodySyncRef={needsBodySyncRef}
+            rapierReadyRef={rapierReadyRef}
+            rootGroupRef={rootGroupRef}
+            physicsMapRef={physicsMapRef}
+            instancedRefs={instancedRefs}
+            wholeRefs={wholeRefs}
+            dirtyMatrixRef={dirtyMatrixRef}
+            spoonStateRef={spoonStateRef}
+            latestRef={latestRef}
+            uploadInstancedMatrices={uploadInstancedMatrices}
+            scratch={scratch}
+            onSettled={handleRapierSettled}
+          />
+        </Physics>
+      </Suspense>
+
       {/* Unified Evolving Pan Sauce / Emulsion Surface (scales & spins flat in XZ) */}
       <group ref={sauceGroupRef} position={[0, SAUCE_Y, 0]} visible={false}>
         <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
@@ -1207,7 +2494,6 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
             key={meta.item.id}
             meta={meta}
             emulsion={emulsion}
-            vesselTempC={vessel.temperatureC}
             registerGroup={registerGroup}
           />
         )
@@ -1231,7 +2517,7 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
         </group>
       </group>
 
-      {/* Invisible Interactive Circular Drag Plane over Skillet */}
+      {/* Invisible Interactive Circular Drag & Toss Plane over Skillet */}
       {enabled && vessel.items.length > 0 && (
         <mesh
           position={[0, INTERACT_PLANE_Y, 0]}
@@ -1241,7 +2527,9 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
           onPointerDown={handlePlanePointerDown}
           onPointerMove={handlePlanePointerMove}
           onPointerUp={handlePlanePointerUp}
+          onPointerCancel={handlePlanePointerCancel}
           onClick={(e) => e.stopPropagation()}
+          onDoubleClick={handlePlaneDoubleClick}
         >
           <circleGeometry args={[INTERACT_RADIUS, 32]} />
           <meshBasicMaterial

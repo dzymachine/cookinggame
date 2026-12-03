@@ -74,6 +74,93 @@ function itemsVisualEqual(a: KitchenItem[], b: KitchenItem[]): boolean {
   return true;
 }
 
+interface OvenItemLayoutEntry {
+  item: KitchenItem;
+  position: [number, number, number];
+  scale: number;
+  liquidIndex?: number;
+  maxLiquidRadius?: number;
+}
+
+function isOvenLiquidPuddle(item: KitchenItem): boolean {
+  return (
+    item.defId === 'olive_oil' ||
+    item.defId === 'chicken_stock' ||
+    item.defId === 'lemon' ||
+    (item.defId === 'butter' && item.stage !== 'raw')
+  );
+}
+
+/**
+ * Arranges baking-dish contents inside the 0.56 x 0.36m dish: liquids pool at the
+ * center with layered y-offsets and clamped radii, seasonings sprinkle over top,
+ * and solid items form a centered 2D grid.
+ */
+function computeOvenItemLayout(ovenItems: KitchenItem[]): OvenItemLayoutEntry[] {
+  const solids = ovenItems.filter(
+    (item) =>
+      !isOvenLiquidPuddle(item) &&
+      item.defId !== 'kosher_salt' &&
+      item.defId !== 'black_pepper'
+  );
+  const solidCount = solids.length;
+  const cols =
+    solidCount <= 3
+      ? Math.max(1, solidCount)
+      : solidCount === 4
+        ? 2
+        : Math.min(4, Math.ceil(Math.sqrt(solidCount * 1.45)));
+  const rows = Math.max(1, Math.ceil(solidCount / cols));
+  const maxSpanX = 0.3;
+  const maxSpanZ = 0.14;
+  const stepX = cols > 1 ? Math.min(0.115, maxSpanX / (cols - 1)) : 0;
+  const stepZ = rows > 1 ? Math.min(0.09, maxSpanZ / (rows - 1)) : 0;
+  const solidScale =
+    solidCount <= 2
+      ? 0.72
+      : solidCount <= 4
+        ? 0.62
+        : Math.max(0.42, 0.56 - (solidCount - 5) * 0.03);
+
+  let liquidIdx = 0;
+  let solidIdx = 0;
+
+  return ovenItems.map((item) => {
+    if (isOvenLiquidPuddle(item)) {
+      const entry: OvenItemLayoutEntry = {
+        item,
+        position: [0, 0.095, 0],
+        scale: 1,
+        liquidIndex: liquidIdx,
+        maxLiquidRadius: 0.14,
+      };
+      liquidIdx += 1;
+      return entry;
+    }
+
+    if (item.defId === 'kosher_salt' || item.defId === 'black_pepper') {
+      return {
+        item,
+        position: [0, 0.1, 0],
+        scale: 0.55,
+      };
+    }
+
+    const row = Math.floor(solidIdx / cols);
+    const col = solidIdx % cols;
+    const itemsInRow = row === rows - 1 ? solidCount - row * cols : cols;
+    const gx = (col - (itemsInRow - 1) * 0.5) * stepX;
+    const gz = (row - (rows - 1) * 0.5) * stepZ;
+    solidIdx += 1;
+
+    return {
+      item,
+      position: [gx, 0.097, gz],
+      scale: solidScale,
+    };
+  });
+}
+
 const CAMERA_PRESETS: Record<
   StationId,
   { pos: [number, number, number]; target: [number, number, number] }
@@ -479,6 +566,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
       useUiStore.getState().showToast(`${def?.name} doesn't need chopping — click the Skillet to drop it in!`);
       return;
     }
+    if (chopAnimRef.current > 0) return;
     const idx = def.allowedCuts.indexOf(active.cutStyle);
     const nextCut = def.allowedCuts[(idx + 1) % def.allowedCuts.length];
     k.chopItem(active.id, nextCut);
@@ -551,7 +639,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
       return;
     }
     const active = k.basket.find((b) => b.id === k.activePrepId) ?? k.basket[0] ?? null;
-    if (active && k.vessels.oven.items.length === 0) {
+    if (active) {
       k.sendToVessel(active.id, 'baking_dish');
       return;
     }
@@ -1026,7 +1114,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
         if (postCutGroupRef.current) postCutGroupRef.current.visible = true;
       }
       const prev = 1 - chopAnimRef.current;
-      chopAnimRef.current = Math.max(0, chopAnimRef.current - rawDelta / 1.25);
+      chopAnimRef.current = Math.max(0, chopAnimRef.current - dt / 1.25);
       const t = 1 - chopAnimRef.current;
       const smooth = THREE.MathUtils.smoothstep;
       const grip = smooth(t, 0, 0.19) * (1 - smooth(t, 0.81, 1));
@@ -1034,24 +1122,30 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
       const phase = stroke % 1;
       // A quick downstroke, a brief contact, then a slower rocking lift.
       const lift = 1 - smooth(phase, 0, 0.34) + smooth(phase, 0.42, 1);
-      const contact = 0.19 + (0.62 * 0.34) / 3;
       if (
-        prev < contact &&
-        t >= contact &&
         chopItemId.current === currentActivePrep?.id &&
         liveStation === 'prep'
       ) {
-        contactPulseRef.current = chopSeq;
-        lastContactTime.current = performance.now();
-        kitchenAudio.playChop();
-        if (preCutGroupRef.current) preCutGroupRef.current.visible = false;
-        if (postCutGroupRef.current) {
-          postCutGroupRef.current.visible = true;
-          cutPopRef.current = 1;
+        for (let k = 0; k < 3; k++) {
+          const contact = 0.19 + (0.62 * (k + 0.34)) / 3;
+          if (prev < contact && t >= contact) {
+            kitchenAudio.playChop();
+            if (k === 0) {
+              contactPulseRef.current = chopSeq;
+              lastContactTime.current = performance.now();
+              if (preCutGroupRef.current) preCutGroupRef.current.visible = false;
+              if (postCutGroupRef.current) {
+                postCutGroupRef.current.visible = true;
+                cutPopRef.current = 1;
+              }
+            } else {
+              cutPopRef.current = Math.max(cutPopRef.current, 0.65);
+            }
+          }
         }
       }
       const mix = THREE.MathUtils.lerp;
-      const follow = 1 - Math.exp(-rawDelta * 34);
+      const follow = 1 - Math.exp(-dt * 34);
       knife.position.x = mix(knife.position.x, mix(-0.66, -1.03 + stroke * 0.05, grip), follow);
       knife.position.y = mix(knife.position.y, mix(0.975, 1.002 + lift * 0.22, grip), follow);
       knife.position.z = mix(knife.position.z, mix(0.14, 0.08 - lift * 0.023, grip), follow);
@@ -1059,7 +1153,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
     }
 
     if (postCutGroupRef.current && cutPopRef.current > 0) {
-      cutPopRef.current = Math.max(0, cutPopRef.current - rawDelta / 0.26);
+      cutPopRef.current = Math.max(0, cutPopRef.current - dt / 0.26);
       const p = 1 - cutPopRef.current;
       const burst = Math.sin(p * Math.PI);
       postCutGroupRef.current.scale.set(
@@ -1158,6 +1252,20 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
 
   const { chopSeq: renderChopSeq, beforeCut: renderBeforeCut } =
     useKitchenStore.getState();
+
+  const prepBoardHint =
+    station !== 'prep'
+      ? 'Click to jump to Prep Cutting Board'
+      : !activePrepItem
+        ? 'Empty cutting board — click Pantry items to add'
+        : (INGREDIENTS[activePrepItem.defId]?.allowedCuts.length ?? 0) > 1
+          ? 'Click board or knife to slice'
+          : `${INGREDIENTS[activePrepItem.defId]?.name ?? 'Item'} doesn't need cutting — send it to Stove or Oven`;
+
+  const ovenLayout = useMemo(
+    () => computeOvenItemLayout(ovenItems),
+    [ovenItems]
+  );
 
   return (
     <>
@@ -1331,7 +1439,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
       {/* ==================== STATION 1: DIRECT-CLICK 3D PANTRY (x = -2.75, discrete basket items only) ==================== */}
       <group position={[-2.75, 0.9, -0.25]}>
         <PantryBasket
-          items={station === 'pantry' ? basket : []}
+          items={basket}
           onRemoveItem={isCreative ? onRemoveBasketItem : undefined}
           onHint={onHoverHint}
         />
@@ -1515,15 +1623,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
 
       {/* ==================== STATION 2: CLICKABLE PREP CUTTING BOARD (x = -0.95) ==================== */}
       <InteractiveProp
-        label={
-          station === 'prep'
-            ? activePrepItem
-              ? (INGREDIENTS[activePrepItem.defId]?.allowedCuts.length ?? 0) > 1
-                ? 'Click board or knife to cycle cut style'
-                : `${INGREDIENTS[activePrepItem.defId]?.name ?? 'Item'} doesn't need cutting — send it to Stove or Oven`
-              : 'Empty cutting board — click Pantry items to add'
-            : 'Click to jump to Prep Cutting Board'
-        }
+        label={prepBoardHint}
         position={[-0.95, 0.9, 0.02]}
         hoverScale={1.03}
         interactive={isCreative}
@@ -1589,6 +1689,18 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
       <group
         ref={knifeGroupRef}
         position={[-0.66, 0.96, 0.14]}
+        rotation={[0, 0, Math.PI * 0.48]}
+        onPointerOver={(e) => {
+          if (!isCreative) return;
+          e.stopPropagation();
+          document.body.style.cursor = 'pointer';
+          onHoverHint(prepBoardHint);
+        }}
+        onPointerOut={(e) => {
+          e.stopPropagation();
+          document.body.style.cursor = 'auto';
+          onHoverHint(null);
+        }}
         onClick={(e) => {
           if (!isCreative) return;
           e.stopPropagation();
@@ -1890,12 +2002,14 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
             color={0xc96243}
             position={[0, 0.048, 0]}
           />
-          {ovenItems.map((item, idx) => (
+          {ovenLayout.map((entry) => (
             <FoodMesh3D
-              key={item.id}
-              item={item}
-              position={[(idx - (ovenItems.length - 1) * 0.5) * 0.12, 0.095, 0]}
-              scale={0.72}
+              key={entry.item.id}
+              item={entry.item}
+              position={entry.position}
+              scale={entry.scale}
+              liquidIndex={entry.liquidIndex}
+              maxLiquidRadius={entry.maxLiquidRadius}
               inVessel
             />
           ))}
