@@ -3,6 +3,7 @@ import { createItem, createVessel } from '../sim/engine';
 import { useUiStore } from './useUiStore';
 import { EMPTY_USER_STATS, useLibraryStore } from './useLibraryStore';
 import { useKitchenStore } from './useKitchenStore';
+import { registerSkilletSnapshotProvider } from './skilletSnapshot';
 
 function createMemoryStorage() {
   const store = new Map<string, string>();
@@ -62,6 +63,7 @@ function resetStores() {
     platedItems: [],
     platedHadBurntBits: false,
     platedEmulsion: null,
+    platedPieceSnapshots: {},
     actionLog: [],
     beforeCut: null,
     chopSeq: 0,
@@ -406,5 +408,53 @@ describe('Zustand stores', () => {
     // Leaving stove auto-closes the spice rack
     useKitchenStore.getState().setStation('prep');
     expect(useUiStore.getState().spiceRackOpen).toBe(false);
+  });
+
+  it('captures skillet piece snapshots and full emulsion state when plating from pan', () => {
+    const onion = createItem('yellow_onion', 1, 'diced', 'onion_snap');
+    useKitchenStore.setState((s) => ({
+      vessels: {
+        ...s.vessels,
+        pan: {
+          ...s.vessels.pan,
+          temperatureC: 118,
+          mixProgress: 0.66,
+          items: [createItem('butter', 1, 'whole', 'butter_snap'), onion],
+        },
+      },
+    }));
+
+    registerSkilletSnapshotProvider(() => ({
+      pieces: {
+        [onion.id]: [
+          {
+            x: 0.07,
+            z: -0.05,
+            rotY: 1.25,
+            tiltX: 0.02,
+            tiltZ: -0.01,
+            baseY: 0.056,
+            scaleX: 0.95,
+            scaleZ: 1.02,
+            shade: 0.92,
+          },
+        ],
+      },
+      sauceRadius: 0.195,
+      sauceRotationY: 2.4,
+    }));
+
+    useKitchenStore.getState().plateFromVessel('pan');
+    registerSkilletSnapshotProvider(null);
+
+    const state = useKitchenStore.getState();
+    expect(state.platedEmulsion?.sauceRadius).toBeCloseTo(0.195, 4);
+    expect(state.platedEmulsion?.sauceRotationY).toBeCloseTo(2.4, 4);
+    expect(state.platedEmulsion?.vesselTempC).toBe(118);
+    expect(state.platedPieceSnapshots[onion.id]).toHaveLength(1);
+    expect(state.platedPieceSnapshots[onion.id][0].x).toBeCloseTo(0.07, 4);
+
+    useKitchenStore.getState().clearPlate();
+    expect(useKitchenStore.getState().platedPieceSnapshots).toEqual({});
   });
 });

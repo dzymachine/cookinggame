@@ -31,6 +31,10 @@ import {
 } from '../sim/types';
 import { useLibraryStore } from './useLibraryStore';
 import { useUiStore } from './useUiStore';
+import {
+  captureSkilletVisualSnapshot,
+  SkilletPieceSnapshot,
+} from './skilletSnapshot';
 
 export type StoveVesselId = 'pan' | 'pot';
 export type PourTarget = 'pan' | 'pot' | 'oven' | 'plating';
@@ -55,8 +59,13 @@ export interface KitchenVessels {
 
 export interface PlatedEmulsion {
   sauceColor: string;
+  sauceOpacity: number;
+  sauceGloss: number;
+  sauceRadius: number;
+  sauceRotationY: number;
   mixProgress: number;
   hasSauceBase: boolean;
+  vesselTempC: number;
 }
 
 export interface PourState {
@@ -76,6 +85,7 @@ export interface KitchenStoreState {
   platedItems: KitchenItem[];
   platedHadBurntBits: boolean;
   platedEmulsion: PlatedEmulsion | null;
+  platedPieceSnapshots: Record<string, SkilletPieceSnapshot[]>;
   actionLog: ActionLogEntry[];
   beforeCut: KitchenItem | null;
   chopSeq: number;
@@ -235,6 +245,7 @@ export const useKitchenStore = create<KitchenStoreState>()(
     platedItems: [],
     platedHadBurntBits: false,
     platedEmulsion: null,
+    platedPieceSnapshots: {},
     actionLog: [],
     beforeCut: null,
     chopSeq: 0,
@@ -646,12 +657,21 @@ export const useKitchenStore = create<KitchenStoreState>()(
       if (source.items.length === 0) return;
 
       const emul = computeVesselEmulsion(source);
+      const skilletSnap =
+        key === 'pan'
+          ? captureSkilletVisualSnapshot()
+          : { pieces: {}, sauceRadius: 0.18, sauceRotationY: 0 };
       const nextPlatedEmulsion: PlatedEmulsion | null =
-        emul.mixProgress > 0.05 || emul.hasSauceBase
+        emul.mixProgress > 0.01 || emul.hasSauceBase
           ? {
               sauceColor: emul.sauceColor,
+              sauceOpacity: emul.sauceOpacity,
+              sauceGloss: emul.sauceGloss,
+              sauceRadius: skilletSnap.sauceRadius,
+              sauceRotationY: skilletSnap.sauceRotationY,
               mixProgress: emul.mixProgress,
               hasSauceBase: emul.hasSauceBase,
+              vesselTempC: source.temperatureC,
             }
           : state.platedEmulsion;
 
@@ -669,6 +689,10 @@ export const useKitchenStore = create<KitchenStoreState>()(
         platedItems: [...prev.platedItems, ...source.items],
         platedHadBurntBits: prev.platedHadBurntBits || source.hasBurntBits,
         platedEmulsion: nextPlatedEmulsion,
+        platedPieceSnapshots: {
+          ...prev.platedPieceSnapshots,
+          ...skilletSnap.pieces,
+        },
         vessels: nextVessels,
         station: 'plating',
         feelSeq: prev.feelSeq + 1,
@@ -694,6 +718,7 @@ export const useKitchenStore = create<KitchenStoreState>()(
           platedItems: [],
           platedHadBurntBits: false,
           platedEmulsion: null,
+          platedPieceSnapshots: {},
           forkParentId: undefined,
           ...(allVesselsEmpty ? { actionLog: [], simSec: 0 } : {}),
         };
@@ -725,6 +750,7 @@ export const useKitchenStore = create<KitchenStoreState>()(
           platedItems: [],
           platedHadBurntBits: false,
           platedEmulsion: null,
+          platedPieceSnapshots: {},
           forkParentId: recipe.id,
           activeStoveVessel: 'pan',
           vessels: nextVessels,

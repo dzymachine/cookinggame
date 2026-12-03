@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Award, BookOpen, RotateCcw, Sparkles } from 'lucide-react';
 import { INGREDIENTS } from '../sim/ingredients';
-import { STAGE_LABELS } from '../sim/engine';
+import { isTrackedCookingIngredient, STAGE_LABELS } from '../sim/engine';
 import { DishEvaluation, KitchenItem } from '../sim/types';
 import { HoldPourButton } from './HoldPourButton';
 
@@ -172,11 +172,16 @@ export const PlatingPanel: React.FC<PlatingPanelProps> = ({
 
           {/* Components summary */}
           <div className="plated-pills">
-            {platedItems.map((i) => (
-              <span key={i.id} className="plated-pill">
-                {INGREDIENTS[i.defId]?.name} · {STAGE_LABELS[i.stage]}
-              </span>
-            ))}
+            {platedItems.map((i) => {
+              const name = INGREDIENTS[i.defId]?.name ?? i.defId;
+              return (
+                <span key={i.id} className="plated-pill">
+                  {isTrackedCookingIngredient(i.defId)
+                    ? `${name} · ${STAGE_LABELS[i.stage]}`
+                    : name}
+                </span>
+              );
+            })}
           </div>
 
           {/* Save Form */}

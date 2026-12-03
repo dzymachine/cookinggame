@@ -16,6 +16,7 @@ import {
   getTasteNote,
   HEAT_LABELS,
   HEAT_ORDER,
+  isTrackedCookingIngredient,
   OVEN_TEMPS,
   STAGE_LABELS,
 } from '../sim/engine';
@@ -41,8 +42,12 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({ mode }) => {
 
   const activeStoveVessel = useKitchenStore((s) => s.activeStoveVessel);
   const setActiveStoveVessel = useKitchenStore((s) => s.setActiveStoveVessel);
-  const panCount = useKitchenStore((s) => s.vessels.pan.items.length);
-  const potCount = useKitchenStore((s) => s.vessels.pot.items.length);
+  const panCount = useKitchenStore(
+    (s) => s.vessels.pan.items.filter((i) => isTrackedCookingIngredient(i.defId)).length
+  );
+  const potCount = useKitchenStore(
+    (s) => s.vessels.pot.items.filter((i) => isTrackedCookingIngredient(i.defId)).length
+  );
   const vessel: VesselState = useKitchenStore((s) =>
     mode === 'oven'
       ? s.vessels.oven
@@ -75,6 +80,17 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({ mode }) => {
   const tasteNote = getTasteNote(vessel);
   const emulsion = computeVesselEmulsion(vessel);
   const blendPct = Math.round(emulsion.mixProgress * 100);
+  const trackedItems = vessel.items.filter((item) =>
+    isTrackedCookingIngredient(item.defId)
+  );
+  const condimentNames = Array.from(
+    new Set(
+      vessel.items
+        .filter((item) => !isTrackedCookingIngredient(item.defId))
+        .map((item) => INGREDIENTS[item.defId]?.name)
+        .filter((n): n is string => Boolean(n))
+    )
+  );
 
   return (
     <div className="station-panel">
@@ -204,18 +220,20 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({ mode }) => {
         </div>
       )}
 
-      {/* Vessel Contents */}
+      {/* Vessel Contents (tracked main ingredients only) */}
       <div className="vessel-contents">
         <div className="section-label">
-          Inside {vessel.name} ({vessel.items.length})
+          Inside {vessel.name} ({trackedItems.length})
         </div>
-        {vessel.items.length === 0 ? (
+        {trackedItems.length === 0 ? (
           <p className="muted-meta">
-            Empty {vessel.name.toLowerCase()}. Drop prepped items or hold to pour below.
+            {condimentNames.length > 0
+              ? `No main ingredients yet. Ready with ${condimentNames.join(', ')}.`
+              : `Empty ${vessel.name.toLowerCase()}. Drop prepped ingredients from your basket.`}
           </p>
         ) : (
           <div className="contents-list">
-            {vessel.items.map((item) => {
+            {trackedItems.map((item) => {
               const def = INGREDIENTS[item.defId];
               return (
                 <div key={item.id} className="content-row">
@@ -244,6 +262,11 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({ mode }) => {
                 </div>
               );
             })}
+            {condimentNames.length > 0 && (
+              <p className="muted-meta" style={{ margin: '2px 2px 0' }}>
+                Seasoned with {condimentNames.join(', ')}
+              </p>
+            )}
           </div>
         )}
       </div>

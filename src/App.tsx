@@ -35,6 +35,7 @@ import {
   evaluateDish,
   formatSimTime,
   getTasteNote,
+  isTrackedCookingIngredient,
   setVesselHeat,
   stepVessel,
 } from './sim/engine';
@@ -126,9 +127,14 @@ export const App: React.FC = () => {
   const basket = useKitchenStore((s) => s.basket);
   const activePrepId = useKitchenStore((s) => s.activePrepId);
   const stoveItemCount = useKitchenStore(
-    (s) => s.vessels.pan.items.length + s.vessels.pot.items.length
+    (s) =>
+      s.vessels.pan.items.filter((i) => isTrackedCookingIngredient(i.defId)).length +
+      s.vessels.pot.items.filter((i) => isTrackedCookingIngredient(i.defId)).length
   );
-  const ovenItemCount = useKitchenStore((s) => s.vessels.oven.items.length);
+  const ovenItemCount = useKitchenStore(
+    (s) =>
+      s.vessels.oven.items.filter((i) => isTrackedCookingIngredient(i.defId)).length
+  );
   const platedItems = useKitchenStore((s) => s.platedItems);
   const platedHadBurntBits = useKitchenStore((s) => s.platedHadBurntBits);
   const setStation = useKitchenStore((s) => s.setStation);

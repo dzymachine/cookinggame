@@ -6,6 +6,10 @@ import { computeVesselEmulsion, getItemVisualColor } from '../sim/engine';
 import { KitchenItem, VesselEmulsion, VesselState } from '../sim/types';
 import { useKitchenStore } from '../store/useKitchenStore';
 import { useUiStore } from '../store/useUiStore';
+import {
+  registerSkilletSnapshotProvider,
+  SkilletPieceSnapshot,
+} from '../store/skilletSnapshot';
 import { FoodMesh3D, PIECE_COUNTS, PieceGeometry, seededOffset } from './FoodMesh3D';
 import { RealisticModel } from './RealisticModels';
 
@@ -58,19 +62,19 @@ const MANUAL_STIR_ARC_STEP = 0.3;
 const MANUAL_STIR_THROTTLE_MS = 260;
 const MANUAL_STIR_AMOUNT = 0.08;
 
-function isPureLiquid(defId: string): boolean {
+export function isPureLiquid(defId: string): boolean {
   return defId === 'olive_oil' || defId === 'chicken_stock' || defId === 'lemon';
 }
 
-function isMeltedButter(item: KitchenItem, vesselTempC: number): boolean {
+export function isMeltedButter(item: KitchenItem, vesselTempC: number): boolean {
   return item.defId === 'butter' && (item.stage !== 'raw' || vesselTempC >= 36);
 }
 
-function isSoftAromaticDef(defId: string): boolean {
+export function isSoftAromaticDef(defId: string): boolean {
   return defId === 'yellow_onion' || defId === 'tomato' || defId === 'garlic';
 }
 
-function computeSlumpFactor(item: KitchenItem, mixProgress: number): number {
+export function computeSlumpFactor(item: KitchenItem, mixProgress: number): number {
   if (!isSoftAromaticDef(item.defId)) return 0;
   const cookFactor = Math.min(
     1,
@@ -79,7 +83,7 @@ function computeSlumpFactor(item: KitchenItem, mixProgress: number): number {
   return Math.max(0, Math.min(1, mixProgress * 0.55 + cookFactor * 0.45));
 }
 
-function computeGlazeStrength(item: KitchenItem, emulsion: VesselEmulsion): number {
+export function computeGlazeStrength(item: KitchenItem, emulsion: VesselEmulsion): number {
   if (item.stage === 'burnt') return 0.06;
   if (item.defId === 'kosher_salt' || item.defId === 'black_pepper') return 0;
   const maxBlend = emulsion.hasSauceBase ? 0.42 : 0.14;
@@ -152,7 +156,7 @@ function createInitialPieces(meta: ItemRenderMeta, wholeIndex: number): PiecePhy
   return pieces;
 }
 
-function buildSwirlTexture(): THREE.DataTexture {
+export function buildSwirlTexture(): THREE.DataTexture {
   const size = 128;
   const data = new Uint8Array(size * size * 4);
   const half = size * 0.5;
@@ -575,6 +579,32 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
       }
     }
   }, [renderMetas]);
+
+  // Expose exact live piece layout & sauce orientation for 1:1 visual transfer onto the dinner plate
+  useEffect(() => {
+    registerSkilletSnapshotProvider(() => {
+      const pieces: Record<string, SkilletPieceSnapshot[]> = {};
+      for (const [id, list] of physicsMapRef.current.entries()) {
+        pieces[id] = list.map((p) => ({
+          x: p.x,
+          z: p.z,
+          rotY: p.rotY,
+          tiltX: p.tiltX,
+          tiltZ: p.tiltZ,
+          baseY: p.baseY,
+          scaleX: p.scaleX,
+          scaleZ: p.scaleZ,
+          shade: p.shade,
+        }));
+      }
+      return {
+        pieces,
+        sauceRadius: latestRef.current.targetSauceRadius,
+        sauceRotationY: sauceGroupRef.current?.rotation.y ?? 0,
+      };
+    });
+    return () => registerSkilletSnapshotProvider(null);
+  }, []);
 
   const uploadInstancedMatrices = useCallback(
     (meta: ItemRenderMeta, batch: THREE.InstancedMesh, pieces: PiecePhysics[]) => {

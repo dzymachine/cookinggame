@@ -62,3 +62,21 @@ ts	id	event	commit	hash	note	result
 2026-12-03T09:07:52Z	waived-src-store-usekitchenstore-ts	waive	5150a52		Zustand state adapter orchestrating pure cooking simulation functions from src/sim/engine.ts (covered by Vitest in src/store/stores.test.ts).	waived
 2026-12-03T09:07:52Z	waived-src-store-uselibrarystore-ts	waive	5150a52		Zustand auth, recipe book, and recipe trail API state adapter (covered by Vitest in src/store/stores.test.ts).	waived
 2026-12-03T09:07:52Z	waived-src-store-useuistore-ts	waive	5150a52		Zustand UI navigation, lighting mood, HUD, and spice rack drawer state (covered by Vitest in src/store/stores.test.ts).	waived
+2026-12-03T09:28:26Z	time-scale-and-guards	run	2f9ceb4	d7bec363cd180b1e	exit 0, 0.1 s	holds
+2026-12-03T09:28:26Z	caramelize-vs-high-burn	run	2f9ceb4	d7bec363cd180b1e	exit 0, 0.1 s	holds
+2026-12-03T09:28:26Z	replace-clears-burnt-bits	run	2f9ceb4	d7bec363cd180b1e	exit 0, 0.1 s	holds
+2026-12-03T09:28:26Z	macros-score-and-recipe	run	2f9ceb4	d7bec363cd180b1e	exit 0, 0.1 s	holds
+2026-12-03T09:28:54Z	time-scale-and-guards	sync	2f9ceb4	d7bec363cd180b1e	Reviewed isTrackedCookingIngredient short-circuit in stepVessel: seasonings, olive oil, and lemon juice stay untracked (no cook timers or burn flags) while still participating in heat/fat/emulsion, macro math, and recipe generation; all 4 exhaustive checks pass.	holds
+2026-12-03T09:28:54Z	caramelize-vs-high-burn	sync	2f9ceb4	d7bec363cd180b1e	Reviewed isTrackedCookingIngredient short-circuit in stepVessel: seasonings, olive oil, and lemon juice stay untracked (no cook timers or burn flags) while still participating in heat/fat/emulsion, macro math, and recipe generation; all 4 exhaustive checks pass.	holds
+2026-12-03T09:28:54Z	replace-clears-burnt-bits	sync	2f9ceb4	d7bec363cd180b1e	Reviewed isTrackedCookingIngredient short-circuit in stepVessel: seasonings, olive oil, and lemon juice stay untracked (no cook timers or burn flags) while still participating in heat/fat/emulsion, macro math, and recipe generation; all 4 exhaustive checks pass.	holds
+2026-12-03T09:28:55Z	macros-score-and-recipe	sync	2f9ceb4	d7bec363cd180b1e	Reviewed isTrackedCookingIngredient short-circuit in stepVessel: seasonings, olive oil, and lemon juice stay untracked (no cook timers or burn flags) while still participating in heat/fat/emulsion, macro math, and recipe generation; all 4 exhaustive checks pass.	holds
+2026-12-03T09:29:12Z	waived-src-store-skilletsnapshot-ts	waive	2f9ceb4		Zero-dependency visual snapshot bridge transferring 3D skillet piece positions to the ceramic dinner plate; no simulation state rules.	waived
+2026-12-03T09:29:12Z	waived-src-scene-plateddish3d-tsx	waive	2f9ceb4		3D plated dish renderer matching SkilletStirSystem marbled sauce puddle and piece coordinates; all emulsion math lives in src/sim/engine.ts.	waived
+2026-12-03T09:40:19Z	time-scale-and-guards	run	406b006	6f0beae22cdcf255	exit 0, 0.1 s	holds
+2026-12-03T09:40:19Z	caramelize-vs-high-burn	run	406b006	6f0beae22cdcf255	exit 0, 0.1 s	holds
+2026-12-03T09:40:19Z	replace-clears-burnt-bits	run	406b006	6f0beae22cdcf255	exit 0, 0.1 s	holds
+2026-12-03T09:40:19Z	macros-score-and-recipe	run	406b006	6f0beae22cdcf255	exit 0, 0.1 s	holds
+2026-12-03T09:40:37Z	time-scale-and-guards	sync	406b006	6f0beae22cdcf255	Re-verified all 4 exhaustive checks after commit 406b0068; all checks pass exit 0 and isTrackedCookingIngredient keeps condiments untracked.	holds
+2026-12-03T09:40:37Z	caramelize-vs-high-burn	sync	406b006	6f0beae22cdcf255	Re-verified all 4 exhaustive checks after commit 406b0068; all checks pass exit 0 and isTrackedCookingIngredient keeps condiments untracked.	holds
+2026-12-03T09:40:37Z	replace-clears-burnt-bits	sync	406b006	6f0beae22cdcf255	Re-verified all 4 exhaustive checks after commit 406b0068; all checks pass exit 0 and isTrackedCookingIngredient keeps condiments untracked.	holds
+2026-12-03T09:40:37Z	macros-score-and-recipe	sync	406b006	6f0beae22cdcf255	Re-verified all 4 exhaustive checks after commit 406b0068; all checks pass exit 0 and isTrackedCookingIngredient keeps condiments untracked.	holds

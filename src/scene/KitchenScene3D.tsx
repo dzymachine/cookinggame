@@ -31,6 +31,7 @@ import { RealisticModel } from './RealisticModels';
 import { createBistroKitchenMaterials } from './KitchenMaterials';
 import { BistroRange3D } from './BistroRange3D';
 import { SkilletStirSystem } from './SkilletStirSystem';
+import { PlatedDish3D } from './PlatedDish3D';
 import { StoveCondiments3D, StoveCondimentId } from './StoveCondiments3D';
 
 import { PantryBasket, PrepIngredient } from './IngredientStations';
@@ -379,8 +380,6 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
     Math.round(s.vessels.pot.mixProgress * 10)
   );
   const potHasBurnt = useKitchenStore((s) => s.vessels.pot.hasBurntBits);
-  const platedItems = useKitchenStore((s) => s.platedItems);
-  const platedEmulsion = useKitchenStore((s) => s.platedEmulsion);
   const condimentAnimRequest = useKitchenStore((s) => s.condimentAnimRequest);
 
   const isHomeOverview = screen === 'home';
@@ -1086,13 +1085,6 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
   const { chopSeq: renderChopSeq, beforeCut: renderBeforeCut } =
     useKitchenStore.getState();
 
-  const platedGlazeStrength =
-    platedEmulsion && platedEmulsion.mixProgress > 0.05
-      ? Math.min(0.42, platedEmulsion.mixProgress * (platedEmulsion.hasSauceBase ? 0.42 : 0.14))
-      : 0;
-  const platedSlump =
-    platedEmulsion ? Math.min(0.75, platedEmulsion.mixProgress * 0.55) : 0;
-
   return (
     <>
       <primitive object={skyDome} />
@@ -1774,66 +1766,8 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
           <torusGeometry args={[0.375, 0.008, 8, 28]} />
           <primitive object={mats.terracotta} attach="material" />
         </mesh>
-        {/* Glossy plated pan-sauce emulsion puddle when dish was stirred/combined */}
-        {platedItems.length > 0 &&
-          platedEmulsion &&
-          platedEmulsion.hasSauceBase &&
-          platedEmulsion.mixProgress > 0.12 && (
-            <mesh position={[0, 0.051, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-              <circleGeometry args={[0.21 + platedEmulsion.mixProgress * 0.05, 28]} />
-              <meshPhysicalMaterial
-                color={platedEmulsion.sauceColor}
-                roughness={0.14}
-                clearcoat={0.85}
-                transparent
-                opacity={Math.min(0.84, 0.32 + platedEmulsion.mixProgress * 0.48)}
-              />
-            </mesh>
-          )}
-        {platedItems.map((item, idx) => {
-          const isBase =
-            item.defId === 'butter' ||
-            item.defId === 'olive_oil' ||
-            item.defId === 'chicken_stock' ||
-            item.defId === 'lemon';
-          // Once fats/liquids have emulsified into the unified pan sauce puddle above,
-          // don't draw a second concentric puddle circle underneath it.
-          if (
-            isBase &&
-            platedEmulsion &&
-            platedEmulsion.hasSauceBase &&
-            platedEmulsion.mixProgress > 0.12
-          ) {
-            return null;
-          }
-          const solids = platedItems.filter(
-            (x) =>
-              x.defId !== 'butter' &&
-              x.defId !== 'olive_oil' &&
-              x.defId !== 'chicken_stock' &&
-              x.defId !== 'lemon'
-          );
-          const solidIdx = solids.findIndex((s) => s.id === item.id);
-          const totalSolids = Math.max(1, solids.length);
-          const angle = (solidIdx / totalSolids) * Math.PI * 2;
-          const dist = isBase || totalSolids === 1 ? 0 : 0.09;
-          return (
-            <FoodMesh3D
-              key={item.id}
-              item={item}
-              position={[
-                Math.cos(angle) * dist,
-                isBase ? 0.05 : 0.062 + (idx % 4) * 0.006,
-                Math.sin(angle) * dist,
-              ]}
-              scale={isBase ? 0.72 : 0.92}
-              glazeColor={platedEmulsion?.sauceColor}
-              glazeStrength={platedGlazeStrength}
-              slump={platedSlump}
-              inVessel
-            />
-          );
-        })}
+        {/* 1:1 transferred dish matching the skillet's exact marbled emulsion & swirled pieces */}
+        <PlatedDish3D />
       </InteractiveProp>
     </>
   );
