@@ -32,3 +32,9 @@ A living log of architectural decisions, Three.js/R3F gotchas, and repo-specific
 ## Step 2 Learnings (2026-12-03)
 - **UI doneness tracking vs. physical smoke point:** `isTrackedCookingIngredient('olive_oil')` stays `false` so UI panels don't clutter with oil doneness rows, while `stepVessel` still simulates `olive_oil` heating and smoke/burn thresholds (skipping only seasonings and `lemon`).
 - **Aggregating by `defId` in `evaluateDish`:** Scoring per array entry creates a pour-splitting exploit; always aggregate quantities/grams by `defId` before computing flavor, macros, and penalties.
+
+---
+
+## Step 3 Learnings (2026-12-03)
+- **Screenshot capture with `EffectComposer`:** When `<EffectComposer>` is active, `gl.render` alone bypasses post-processing; render through `composerRef.current.render()` before `toDataURL()` so screenshots preserve AgX tone mapping, AO, and Bloom.
+- **Module-level texture caching on mood switch:** Disposing only `MeshStandardMaterial`s while keeping `THREE.Texture` instances cached in a `Map` eliminates re-fetching/re-decoding 20 1K JPEGs on every lighting mood toggle.

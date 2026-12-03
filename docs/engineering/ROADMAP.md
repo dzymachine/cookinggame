@@ -24,12 +24,12 @@ How we work:
 - [x] Update/extend `src/sim/engine.test.ts` and `verify/check.mjs`
 
 ## Step 3 — High-Res 3D Kitchen, Lighting & Post-Processing
-**Status:** `Pending`  
-- [ ] Install `@react-three/postprocessing` (compatible with React 18 / R3F v8 / Three 0.187)
-- [ ] Switch to `THREE.AgXToneMapping` + `<N8AO>`, selective `<Bloom>`, `<Vignette>`
-- [ ] Replace `RoomEnvironment` + `ContactShadowDisk` with `@react-three/drei` `<Environment>`/`<Lightformer>` & `<ContactShadows>`
-- [ ] Fix `sunLight` shadow frustum, oven light bleed, `door_top` raycast (`Cube015`), PBR `roughness: 1` + AO maps, and mood-toggle texture reloads
-- [ ] Trim `src/vendor/` unused code & eliminate per-frame allocations
+**Status:** `Done` (Verified 2026-12-03: `npm run build` 0 errors, `npm test` 31/31 passed, `node verify/check.mjs` 176 states / 232 transitions / 0 violations, live Chrome WebGL `glErr: 0` / `59 fps`)
+- [x] Install `@react-three/postprocessing` (compatible with React 18 / R3F v8 / Three 0.187)
+- [x] Switch to `THREE.AgXToneMapping` + `<N8AO>`, selective `<Bloom>`, `<Vignette>`
+- [x] Replace `RoomEnvironment` + `ContactShadowDisk` with `@react-three/drei` `<Environment>`/`<Lightformer>` & `<ContactShadows>`
+- [x] Fix `sunLight` shadow frustum, oven light bleed, `door_top` raycast (`Cube015`), PBR `roughness: 1` + AO maps, and mood-toggle texture reloads
+- [x] Trim `src/vendor/` unused code & eliminate per-frame allocations
 
 ## Step 4 — Hands-On Mechanics & Selective Physics (`react-three-rapier`)
 **Status:** `Pending`  

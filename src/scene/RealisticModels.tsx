@@ -19,10 +19,23 @@ export const POLY_HAVEN_MODELS = {
 
 export type PolyHavenModelKey = keyof typeof POLY_HAVEN_MODELS;
 
-// Preload all local CC0 Poly Haven photogrammetry models
-Object.values(POLY_HAVEN_MODELS).forEach((url) => {
-  useGLTF.preload(url);
-});
+let modelsPreloaded = false;
+
+/**
+ * Lazily preloads all local CC0 Poly Haven photogrammetry models
+ * when entering Creative mode instead of blocking initial Login/Home load.
+ */
+export function preloadKitchenModels(): void {
+  if (modelsPreloaded) return;
+  modelsPreloaded = true;
+  Object.values(POLY_HAVEN_MODELS).forEach((url) => {
+    useGLTF.preload(url);
+  });
+}
+
+const _tintWhite = new THREE.Color('#ffffff');
+const _tintTarget = new THREE.Color();
+const _tintMixed = new THREE.Color();
 
 interface ModelErrorBoundaryProps {
   fallback: React.ReactNode;
@@ -115,6 +128,20 @@ const NormalizedGltfInner: React.FC<NormalizedGltfProps> = ({
       }
     }
 
+    const cloneMaterial = (m: THREE.Material): THREE.Material => {
+      const c = m.clone();
+      if ((c as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+        const std = c as THREE.MeshStandardMaterial;
+        // Poly Haven GLTFs pack AO in the R channel of *_arm_1k.jpg without an explicit occlusionTexture.
+        if (!std.aoMap && std.roughnessMap) {
+          std.aoMap = std.roughnessMap;
+          std.aoMapIntensity = 0.85;
+        }
+        mats.push(std);
+      }
+      return c;
+    };
+
     const hiddenNodes: THREE.Object3D[] = [];
     clone.traverse((node) => {
       if (hideSet.has(node.name)) {
@@ -131,19 +158,9 @@ const NormalizedGltfInner: React.FC<NormalizedGltfProps> = ({
         mesh.castShadow = castShadow;
         mesh.receiveShadow = receiveShadow;
         if (Array.isArray(mesh.material)) {
-          mesh.material = mesh.material.map((m) => {
-            const c = m.clone();
-            if ((c as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
-              mats.push(c as THREE.MeshStandardMaterial);
-            }
-            return c;
-          });
+          mesh.material = mesh.material.map(cloneMaterial);
         } else if (mesh.material) {
-          const c = mesh.material.clone();
-          if ((c as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
-            mats.push(c as THREE.MeshStandardMaterial);
-          }
-          mesh.material = c;
+          mesh.material = cloneMaterial(mesh.material);
         }
       }
     });
@@ -209,16 +226,19 @@ const NormalizedGltfInner: React.FC<NormalizedGltfProps> = ({
   ]);
 
   useEffect(() => {
-    const white = new THREE.Color('#ffffff');
-    const target = tintColor ? new THREE.Color(tintColor) : white;
-    const mixed = white.clone().lerp(target, Math.max(0, Math.min(1, tintStrength)));
+    const clampedStrength = Math.max(0, Math.min(1, tintStrength));
+    if (tintColor) {
+      _tintTarget.set(tintColor);
+      _tintMixed.copy(_tintWhite).lerp(_tintTarget, clampedStrength);
+    } else {
+      _tintMixed.copy(_tintWhite);
+    }
 
     for (const mat of clonedMaterials) {
-      mat.color.copy(mixed);
+      mat.color.copy(_tintMixed);
       if (typeof roughnessOverride === 'number') {
         mat.roughness = roughnessOverride;
       }
-      mat.needsUpdate = true;
     }
   }, [clonedMaterials, tintColor, tintStrength, roughnessOverride]);
 

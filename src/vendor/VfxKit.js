@@ -176,16 +176,27 @@ void main() {
 }
 `;
 
-/** Read a `number | [min, max]` parameter as a range. */
-function readRange(value, fallbackMin, fallbackMax) {
+/** Write a `number | [min, max]` parameter into a 2-element range tuple. */
+function writeRange(target, value, fallbackMin, fallbackMax) {
   if (Array.isArray(value)) {
-    return [Number(value[0] ?? fallbackMin), Number(value[1] ?? fallbackMax)];
+    target[0] = Number(value[0] ?? fallbackMin);
+    target[1] = Number(value[1] ?? fallbackMax);
+    return target;
   }
   if (value === undefined || value === null) {
-    return [Number(fallbackMin), Number(fallbackMax)];
+    target[0] = Number(fallbackMin);
+    target[1] = Number(fallbackMax);
+    return target;
   }
   const single = Number(value);
-  return [single, single];
+  target[0] = single;
+  target[1] = single;
+  return target;
+}
+
+/** Read a `number | [min, max]` parameter as a range. */
+function readRange(value, fallbackMin, fallbackMax) {
+  return writeRange([0, 0], value, fallbackMin, fallbackMax);
 }
 
 /** Read a per-axis range, as Three-VFX writes `direction`. */
@@ -198,20 +209,24 @@ function readAxisRanges(value, fallback) {
   ];
 }
 
-function readVector(value, fallback = [0, 0, 0]) {
+function writeVector(target, value, fallback = [0, 0, 0]) {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
-    return new THREE.Vector3(
+    return target.set(
       Number(value.x ?? 0),
       Number(value.y ?? 0),
       Number(value.z ?? 0),
     );
   }
   const source = Array.isArray(value) ? value : fallback;
-  return new THREE.Vector3(
+  return target.set(
     Number(source[0] ?? 0),
     Number(source[1] ?? 0),
     Number(source[2] ?? 0),
   );
+}
+
+function readVector(value, fallback = [0, 0, 0]) {
+  return writeVector(new THREE.Vector3(), value, fallback);
 }
 
 function readColorList(value, fallback) {
@@ -388,7 +403,28 @@ export class ParticleSystem {
       vector: new THREE.Vector3(),
       flow: new THREE.Vector3(),
       view: new THREE.Vector3(),
+      origin: new THREE.Vector3(),
+      axis: new THREE.Vector3(),
       color: new THREE.Color(),
+      startColorPool: [new THREE.Color()],
+      endColorPool: [new THREE.Color()],
+      startColors: [],
+      endColors: [],
+      speedRange: [0, 0],
+      sizeRange: [0, 0],
+      lifeRange: [0, 0],
+      emitContext: {
+        origin: null,
+        axis: null,
+        spread: 0,
+        scale: 1,
+        speedRange: null,
+        sizeRange: null,
+        lifeRange: null,
+        startColors: null,
+        endColors: null,
+      },
+      continuousEmitOptions: { position: null },
       matrix: new THREE.Matrix4(),
       quaternion: new THREE.Quaternion(),
       scale: new THREE.Vector3(),
@@ -444,56 +480,70 @@ export class ParticleSystem {
     if (requested === 0) return 0;
 
     const origin = options.position
-      ? readVector(
-          Array.isArray(options.position)
-            ? options.position
-            : [options.position.x, options.position.y, options.position.z],
-        )
+      ? writeVector(this.#scratch.origin, options.position)
       : null;
     const axis = options.direction
-      ? readVector(
-          Array.isArray(options.direction)
-            ? options.direction
-            : [
-                options.direction.x,
-                options.direction.y,
-                options.direction.z,
-              ],
-        ).normalize()
+      ? writeVector(this.#scratch.axis, options.direction).normalize()
       : null;
     const spread = Number(options.spread ?? 0);
     const scale = Number(options.scale ?? 1);
     const speedRange = options.speed
-      ? readRange(options.speed, this.speedRange[0], this.speedRange[1])
+      ? writeRange(
+          this.#scratch.speedRange,
+          options.speed,
+          this.speedRange[0],
+          this.speedRange[1],
+        )
       : this.speedRange;
     const sizeRange = options.size
-      ? readRange(options.size, this.sizeRange[0], this.sizeRange[1])
+      ? writeRange(
+          this.#scratch.sizeRange,
+          options.size,
+          this.sizeRange[0],
+          this.sizeRange[1],
+        )
       : this.sizeRange;
     const lifeRange = options.lifetime
-      ? readRange(options.lifetime, this.lifetime[0], this.lifetime[1])
+      ? writeRange(
+          this.#scratch.lifeRange,
+          options.lifetime,
+          this.lifetime[0],
+          this.lifetime[1],
+        )
       : this.lifetime;
-    const startColors = options.colorStart
-      ? readColorList(options.colorStart, ['#ffffff'])
-      : this.colorStart;
+    const startColors =
+      options.colorStart &&
+      (!Array.isArray(options.colorStart) || options.colorStart.length > 0)
+        ? this.#resolveColorScratch(
+            this.#scratch.startColorPool,
+            this.#scratch.startColors,
+            options.colorStart,
+          )
+        : this.colorStart;
     const endColors = options.colorEnd
-      ? readColorList(options.colorEnd, [])
+      ? this.#resolveColorScratch(
+          this.#scratch.endColorPool,
+          this.#scratch.endColors,
+          options.colorEnd,
+        )
       : this.colorEnd;
+
+    const context = this.#scratch.emitContext;
+    context.origin = origin;
+    context.axis = axis;
+    context.spread = spread;
+    context.scale = scale;
+    context.speedRange = speedRange;
+    context.sizeRange = sizeRange;
+    context.lifeRange = lifeRange;
+    context.startColors = startColors;
+    context.endColors = endColors;
 
     let spawned = 0;
     for (let index = 0; index < requested; index += 1) {
       const slot = this.#claimSlot();
       if (slot < 0) break;
-      this.#spawnInto(slot, {
-        origin,
-        axis,
-        spread,
-        scale,
-        speedRange,
-        sizeRange,
-        lifeRange,
-        startColors,
-        endColors,
-      });
+      this.#spawnInto(slot, context);
       spawned += 1;
     }
     this.totalEmitted += spawned;
@@ -532,7 +582,9 @@ export class ParticleSystem {
       const whole = Math.floor(this.emissionCarry);
       if (whole > 0) {
         this.emissionCarry -= whole;
-        this.emit(whole, { position: this.emitterPosition });
+        const emitOptions = this.#scratch.continuousEmitOptions;
+        emitOptions.position = this.emitterPosition;
+        this.emit(whole, emitOptions);
       }
       if (!this.looping) this.emitting = false;
     }
@@ -625,6 +677,21 @@ export class ParticleSystem {
   }
 
   // --- internals ----------------------------------------------------
+
+  #resolveColorScratch(pool, list, value) {
+    const count = Array.isArray(value) ? value.length : 1;
+    list.length = count;
+    for (let index = 0; index < count; index += 1) {
+      let color = pool[index];
+      if (!color) {
+        color = new THREE.Color();
+        pool[index] = color;
+      }
+      color.set(Array.isArray(value) ? value[index] : value);
+      list[index] = color;
+    }
+    return list;
+  }
 
   #claimSlot() {
     for (let attempt = 0; attempt < this.capacity; attempt += 1) {

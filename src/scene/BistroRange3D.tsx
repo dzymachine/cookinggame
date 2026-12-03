@@ -274,13 +274,26 @@ const BistroRangeInner: React.FC<Omit<BistroRange3DProps, 'fallback'>> = ({
         position={offset}
         scale={scale}
       />
-      {/* Warm interior oven glow when oven is heated */}
+      {/* Recessed upper oven broiler/glow bar inside the cavity ceiling */}
+      <mesh position={[0, 0.708, -0.14]} raycast={() => null}>
+        <boxGeometry args={[0.52, 0.012, 0.16]} />
+        <meshStandardMaterial
+          color={ovenLit ? '#ff9d4d' : '#2a2726'}
+          emissive="#ff6e1a"
+          emissiveIntensity={ovenLit ? 2.1 : 0}
+          roughness={0.45}
+          metalness={0.5}
+          toneMapped={!ovenLit}
+        />
+      </mesh>
+      {/* Tightly bounded interior oven cavity glow (kept inside the cavity, no floor/counter bleed) */}
       {ovenLit && (
         <pointLight
-          position={[0, 0.56, 0.14]}
+          position={[0, 0.66, -0.05]}
           color="#ff943b"
-          intensity={2.2}
-          distance={2.6}
+          intensity={1.15}
+          distance={0.58}
+          decay={2}
         />
       )}
     </group>

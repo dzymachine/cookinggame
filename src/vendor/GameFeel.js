@@ -35,6 +35,8 @@ export class FeedbackController {
     this.suspended = false;
     this.background = Boolean(document?.hidden);
     this.disposed = false;
+    this._offset = new THREE.Vector3();
+    this._updateResult = { offset: this._offset, fovKick: 0 };
     this.onMedia = (event) => { this.systemReduced = event.matches; this.clear(); };
     this.onBlur = () => { this.background = true; this.clear(); };
     this.onFocus = () => { this.background = Boolean(document?.hidden); };
@@ -88,16 +90,27 @@ export class FeedbackController {
       this.pulse.age += dt;
       if (this.pulse.age >= this.pulse.duration) this.pulse = null;
     }
-    const offset = new THREE.Vector3();
-    if (!this.pulse) return { offset, fovKick: 0 };
+    const offset = this._offset;
+    if (!this.pulse) {
+      offset.set(0, 0, 0);
+      this._updateResult.fovKick = 0;
+      return this._updateResult;
+    }
     const { age, duration, strength, fovKick } = this.pulse;
     const envelope = (1 - age / duration) ** 2 * this.intensity;
     // Time-based, deterministic, camera-local translation; no roll or flashing.
     offset.set(Math.sin(age * 97), Math.sin(age * 71), 0).multiplyScalar(strength * envelope);
-    return { offset, fovKick: fovKick * envelope };
+    this._updateResult.fovKick = fovKick * envelope;
+    return this._updateResult;
   }
 
-  clear() { this.pulse = null; this.cooldown = 0; this.vibrate(0); }
+  clear() {
+    this.pulse = null;
+    this.cooldown = 0;
+    this._offset.set(0, 0, 0);
+    this._updateResult.fovKick = 0;
+    this.vibrate(0);
+  }
   setSuspended(value) { this.suspended = Boolean(value); if (value) this.clear(); }
   dispose() {
     if (this.disposed) return;

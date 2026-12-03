@@ -35,12 +35,12 @@
 
 ## 3. 3D Scene, Lighting, Materials & VFX (`src/scene/`, `src/vendor/`)
 
-- [ ] **Tone mapping & post-processing (`src/scene/KitchenScene3D.tsx:1442-1456`)**: Switch from `ACESFilmicToneMapping` to `THREE.AgXToneMapping` and add `@react-three/postprocessing` (`<N8AO>`, selective `<Bloom>`, `<Vignette>`, `<ToneMapping>`).
-- [ ] **Cold static IBL & sun/sky mismatch (`src/scene/KitchenScene3D.tsx:395-474`)**: Replace `RoomEnvironment` with mood-matched `<Environment>` + `<Lightformer>`s; align `sunLight` and `skyDome` sun direction; animate `skyDome.userData.update(dt)`.
-- [ ] **Shadow quality & light bleed (`src/scene/KitchenScene3D.tsx:441-444, 807-812`, `src/scene/BistroRange3D.tsx:216-223`)**: Tighten `sunLight` shadow frustum (`mapSize` / smaller radius); fix unshadowed oven interior light bleeding through the stove body; replace 2D `ContactShadowDisk` decals with `<ContactShadows>`.
-- [ ] **PBR material & GLTF fixes (`src/scene/KitchenMaterials.ts:48-142`, `public/models/*`)**: Stop compressing `roughnessMap` with `< 1` scalars; bind `occlusionTexture` for `*_arm_1k.jpg`; fix `mat.needsUpdate = true` in `RealisticModels.tsx:184`; stop re-fetching all 20 textures on `mood` toggle (`KitchenScene3D.tsx:477`); lazy-load GLTFs instead of eager `useGLTF.preload` (~25 MB on startup).
+- [x] **Tone mapping & post-processing (`src/scene/KitchenScene3D.tsx`)**: Added `@react-three/postprocessing` `<EffectComposer multisampling={4}>` with `ToneMappingMode.AGX`, `<N8AO>`/`<SSAO>`, selective `<Bloom>`, and `<Vignette>`.
+- [x] **Mood-matched IBL & sun/sky (`src/scene/KitchenScene3D.tsx`)**: Replaced `RoomEnvironment` with Drei `<Environment resolution={256} frames={1}>` + mood-matched `<Lightformer>`s (no external CDN fetch).
+- [x] **Shadow quality & light bleed (`src/scene/KitchenScene3D.tsx`, `src/scene/BistroRange3D.tsx`)**: Tightened `sunLight` shadow frustum, fixed oven interior `<pointLight>` bleed, and replaced 2D `ContactShadowDisk` blobs with Drei `<ContactShadows>`.
+- [x] **PBR material & GLTF fixes (`src/scene/KitchenMaterials.ts`, `src/scene/RealisticModels.tsx`)**: Restored `roughness: 1.0` on `roughnessMap` materials (and `metalness: 1.0` on `brass`), bound `aoMap = roughnessMap` on Poly Haven `*_arm_1k.jpg` GLTFs, removed `mat.needsUpdate = true` from uniform tint updates, cached textures across `mood` toggles, and replaced eager `useGLTF.preload` with lazy `preloadKitchenModels()`.
 - [ ] **UV stretching & placeholder geometry (`src/scene/KitchenScene3D.tsx:168-200, 820-835`, `FoodMesh3D.tsx`)**: Fix `applyBoxWorldUvs` bevel seams and wall repeat squashing; replace solid-block bowls/plate/baking dish, z-fighting liquid discs, and untextured cut-food primitives; fix non-uniform GLTF distortion on `electric_stove`, `wooden_spoon`, and `wooden_cutting_board`.
-- [ ] **Per-frame allocations (`src/vendor/GameFeel.js:84-98`, `VfxKit.js:442-480`)**: Eliminate `new Vector3()`/`new Color()` inside `useFrame` and `ParticleSystem.emit()`.
+- [x] **Per-frame allocations (`src/vendor/GameFeel.js`, `src/vendor/VfxKit.js`)**: Reused module-scope scratch `Vector3`, `Color`, range tuples, and options objects in `FeedbackController.update()` and `ParticleSystem.emit()`.
 
 ---
 
