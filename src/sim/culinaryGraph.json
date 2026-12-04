@@ -1,0 +1,157 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "id": "egg:intact",
+      "defId": "egg",
+      "form": "intact",
+      "label": "Intact Egg",
+      "kind": "form",
+      "isInitial": true,
+      "whiskable": true,
+      "position": {
+        "x": 60,
+        "y": 150
+      }
+    },
+    {
+      "id": "egg:yolk_broken",
+      "defId": "egg",
+      "form": "yolk_broken",
+      "label": "Broken Yolk",
+      "kind": "form",
+      "whiskable": true,
+      "position": {
+        "x": 310,
+        "y": 150
+      }
+    },
+    {
+      "id": "egg:whisked",
+      "defId": "egg",
+      "form": "whisked",
+      "label": "Whisked Egg",
+      "kind": "form",
+      "whiskable": true,
+      "position": {
+        "x": 560,
+        "y": 150
+      }
+    },
+    {
+      "id": "egg:scrambled",
+      "defId": "egg",
+      "form": "scrambled",
+      "label": "Scrambled Eggs",
+      "kind": "form",
+      "whiskable": false,
+      "position": {
+        "x": 850,
+        "y": 50
+      }
+    },
+    {
+      "id": "egg:omelette",
+      "defId": "egg",
+      "form": "omelette",
+      "label": "Folded Omelette",
+      "kind": "composite",
+      "whiskable": false,
+      "position": {
+        "x": 850,
+        "y": 250
+      }
+    }
+  ],
+  "formEdges": [
+    {
+      "id": "egg_break_yolk",
+      "defId": "egg",
+      "fromForm": "intact",
+      "toForm": "yolk_broken",
+      "trigger": "stir",
+      "minWhiskProgress": 0.15,
+      "maxCookProgress": 0.6,
+      "label": "stir >= 0.15"
+    },
+    {
+      "id": "egg_whisk",
+      "defId": "egg",
+      "fromForm": "yolk_broken",
+      "toForm": "whisked",
+      "trigger": "stir",
+      "minWhiskProgress": 0.55,
+      "maxCookProgress": 0.6,
+      "label": "stir >= 0.55"
+    }
+  ],
+  "dishTransformRules": [
+    {
+      "id": "scrambled_eggs",
+      "label": "Scrambled Eggs",
+      "priority": 90,
+      "vesselTypes": [
+        "pan",
+        "pot",
+        "baking_dish"
+      ],
+      "required": [
+        {
+          "defId": "egg",
+          "form": "whisked",
+          "minCount": 1
+        }
+      ],
+      "absorbTags": [],
+      "excludeIds": [],
+      "minCookProgress": 0.52,
+      "stirCondition": {
+        "mode": "recent_stir",
+        "maxTimeSinceStirSec": 4,
+        "minStirCount": 1
+      },
+      "resultDefId": "egg",
+      "resultForm": "scrambled",
+      "mode": "in_place",
+      "scoreBonus": 8,
+      "chefNote": "Soft, creamy scrambled eggs folded gently over steady heat.",
+      "edgeLabel": "cook >= 0.52 + stirred <= 4s"
+    },
+    {
+      "id": "omelette",
+      "label": "Folded Omelette",
+      "priority": 100,
+      "vesselTypes": [
+        "pan"
+      ],
+      "required": [
+        {
+          "defId": "egg",
+          "form": "whisked",
+          "minCount": 1
+        }
+      ],
+      "absorbTags": [
+        "fat",
+        "aromatic",
+        "seasoning",
+        "protein",
+        "liquid"
+      ],
+      "excludeIds": [
+        "pasta"
+      ],
+      "minCookProgress": 0.72,
+      "stirCondition": {
+        "mode": "undisturbed",
+        "minTimeSinceStirSec": 4
+      },
+      "resultDefId": "egg",
+      "resultForm": "omelette",
+      "mode": "composite",
+      "scoreBonus": 8,
+      "chefNote": "Silky folded omelette cooked gently with tender texture and well-integrated fillings.",
+      "edgeLabel": "cook >= 0.72 + rest > 4s"
+    }
+  ]
+}

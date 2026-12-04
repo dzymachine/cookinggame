@@ -4,6 +4,7 @@ import {
   RefreshCw,
   Utensils,
   Thermometer,
+  Clock,
   AlertTriangle,
   Soup,
   Sparkles,
@@ -78,6 +79,8 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({ mode }) => {
   const pourTarget: PourTarget = mode === 'oven' ? 'oven' : activeStoveVessel;
 
   const tasteNote = getTasteNote(vessel);
+  const vesselCookedSec =
+    (vessel as VesselState & { cookedSec?: number }).cookedSec ?? 0;
   const emulsion = computeVesselEmulsion(vessel);
   const blendPct = Math.round(emulsion.mixProgress * 100);
   const trackedItems = vessel.items.filter((item) =>
@@ -140,12 +143,18 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({ mode }) => {
           <span className="section-label">
             {mode === 'stove' ? 'Burner Heat Dial' : 'Oven Temperature'}
           </span>
-          {chefHudEnabled && (
-            <span className="mono-pill">
-              <Thermometer size={12} />
-              {Math.round(vessel.temperatureC)}°C
+          <div className="dial-header-metrics">
+            <span className="mono-pill" id="vessel-cook-time">
+              <Clock size={12} />
+              Cook Time: {formatSimTime(vesselCookedSec)}
             </span>
-          )}
+            {chefHudEnabled && (
+              <span className="mono-pill">
+                <Thermometer size={12} />
+                {Math.round(vessel.temperatureC)}°C
+              </span>
+            )}
+          </div>
         </div>
 
         {mode === 'stove' ? (
@@ -229,7 +238,9 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({ mode }) => {
           <p className="muted-meta">
             {condimentNames.length > 0
               ? `No main ingredients yet. Ready with ${condimentNames.join(', ')}.`
-              : `Empty ${vessel.name.toLowerCase()}. Drop prepped ingredients from your basket.`}
+              : mode === 'stove'
+                ? `Empty ${vessel.name.toLowerCase()}. Select an ingredient at the bottom to add.`
+                : `Empty ${vessel.name.toLowerCase()}. Drop prepped ingredients from your basket.`}
           </p>
         ) : (
           <div className="contents-list">
@@ -253,11 +264,6 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({ mode }) => {
                     <span className={`stage-pill stage-${item.stage}`}>
                       {STAGE_LABELS[item.stage]}
                     </span>
-                    {chefHudEnabled && item.realLifeCookedSec > 0 && (
-                      <span className="mono-mini">
-                        {formatSimTime(item.realLifeCookedSec)} real
-                      </span>
-                    )}
                   </div>
                 </div>
               );
@@ -271,8 +277,8 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({ mode }) => {
         )}
       </div>
 
-      {/* Quick drop from Prep Basket */}
-      {basket.length > 0 && (
+      {/* Quick drop from Prep Basket (Oven only; Stove uses bottom ingredient bar) */}
+      {mode === 'oven' && basket.length > 0 && (
         <div className="quick-drop">
           <div className="section-label">Drop from Prep Basket</div>
           <div className="basket-list compact">
@@ -294,7 +300,7 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({ mode }) => {
         </div>
       )}
 
-      {/* Hold-to-Pour & Stovetop Spice Rack */}
+      {/* Hold-to-Pour (Oven) & Stovetop Seasoning Note + Spice Rack */}
       <div className="pour-section">
         <div className="dial-header">
           <div className="section-label">
@@ -312,22 +318,23 @@ export const CookingPanel: React.FC<CookingPanelProps> = ({ mode }) => {
             </button>
           )}
         </div>
-        {mode === 'stove' && (
-          <p className="blend-hint" style={{ margin: '0 0 6px' }}>
-            Click Olive Oil, Chicken Stock, Lemons, or open the wall Spice Rack in 3D for animated pours—or hold below.
+        {mode === 'stove' ? (
+          <p className="blend-hint" style={{ margin: '6px 0 0' }}>
+            Click the 3D Olive Oil, Chicken Stock, Lemon, or Spice Rack on the counter to season.
           </p>
+        ) : (
+          <div className="pour-grid">
+            {POURABLES.map((defId) => (
+              <HoldPourButton
+                key={defId}
+                defId={defId}
+                onPourStart={(color) => startPour(pourTarget, color)}
+                onPourCommit={(id, amt) => pourCommit(vesselType, id, amt)}
+                onPourEnd={endPour}
+              />
+            ))}
+          </div>
         )}
-        <div className="pour-grid">
-          {POURABLES.map((defId) => (
-            <HoldPourButton
-              key={defId}
-              defId={defId}
-              onPourStart={(color) => startPour(pourTarget, color)}
-              onPourCommit={(id, amt) => pourCommit(vesselType, id, amt)}
-              onPourEnd={endPour}
-            />
-          ))}
-        </div>
       </div>
 
       {/* Chef's Taste Spoon Note */}

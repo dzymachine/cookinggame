@@ -466,25 +466,28 @@ describe('Zustand stores', () => {
     expect(useKitchenStore.getState().platedPieceSnapshots).toEqual({});
   });
 
-  it('toggles pantry items in and out of the basket on repeated clicks', () => {
+  it('stacks pantry items in the basket when addToBasket is called multiple times', () => {
     const k = useKitchenStore.getState();
-    k.toggleBasketItem('yellow_onion');
+    k.addToBasket('yellow_onion');
     expect(useKitchenStore.getState().basket.map((b) => b.defId)).toEqual(['yellow_onion']);
 
-    k.toggleBasketItem('butter');
+    k.addToBasket('yellow_onion');
+    const basketAfterTwo = useKitchenStore.getState().basket;
+    expect(basketAfterTwo.map((b) => b.defId)).toEqual([
+      'yellow_onion',
+      'yellow_onion',
+    ]);
+    expect(basketAfterTwo[0].id).not.toBe(basketAfterTwo[1].id);
+
+    k.addToBasket('butter');
     expect(useKitchenStore.getState().basket.map((b) => b.defId)).toEqual([
+      'yellow_onion',
       'yellow_onion',
       'butter',
     ]);
-
-    // Clicking yellow_onion again removes it from the basket
-    k.toggleBasketItem('yellow_onion');
-    expect(useKitchenStore.getState().basket.map((b) => b.defId)).toEqual(['butter']);
-
-    // Clicking butter again empties the basket
-    k.toggleBasketItem('butter');
-    expect(useKitchenStore.getState().basket).toHaveLength(0);
-    expect(useKitchenStore.getState().activePrepId).toBeNull();
+    expect(useKitchenStore.getState().activePrepId).toBe(
+      useKitchenStore.getState().basket[2].id
+    );
   });
 
   it('triggers tossSkillet / tossSeq only when pan has items and smoothly computes butter melt & bowlLift', () => {

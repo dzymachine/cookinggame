@@ -27,7 +27,8 @@ export type ItemForm =
   | 'yolk_broken'
   | 'whisked'
   | 'scrambled'
-  | 'omelette';
+  | 'omelette'
+  | (string & {});
 
 export type CookStage =
   | 'raw'
@@ -98,8 +99,6 @@ export interface KitchenItem {
   /** 0 to 1 = burn progress */
   burnProgress: number;
   temperatureC: number;
-  /** Accumulated simulated real-life seconds spent on heat */
-  realLifeCookedSec: number;
   /** Dominant heat level used while cooking this item */
   lastHeatLevel: HeatLevel | `oven_${OvenTemp}`;
   form?: ItemForm;
@@ -121,6 +120,8 @@ export interface VesselState {
   mixProgress: number;
   /** Total number of stirs performed in this vessel */
   stirCount: number;
+  /** Accumulated simulated seconds spent actively cooking with ingredients inside */
+  cookedSec: number;
   elapsedSec?: number;
   lastStirSec?: number;
 }

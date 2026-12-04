@@ -5,6 +5,7 @@ import {
   ChefHat,
   Eye,
   Flame,
+  GitBranch,
   Home,
   PanelRightClose,
   PanelRightOpen,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react';
 import { kitchenAudio } from './audio/kitchenAudio';
 import { CookingPanel } from './components/CookingPanel';
+import { DagStudio } from './components/DagStudio';
 import { HomePage } from './components/HomePage';
 import { PantryPanel } from './components/PantryPanel';
 import { PlatingPanel } from './components/PlatingPanel';
@@ -42,6 +44,7 @@ import {
   setVesselHeat,
   stepVessel,
 } from './sim/engine';
+import { INGREDIENTS } from './sim/ingredients';
 import { StationId, TimeScale, VesselType } from './sim/types';
 import { StoveCondimentId, useKitchenStore } from './store/useKitchenStore';
 import { useLibraryStore } from './store/useLibraryStore';
@@ -264,6 +267,8 @@ const QuickBar3D: React.FC<QuickBar3DProps> = ({
 };
 
 export const App: React.FC = () => {
+  const [dagStudioOpen, setDagStudioOpen] = useState(false);
+
   // UI store
   const screen = useUiStore((s) => s.screen);
   const recipeBookInitialTab = useUiStore((s) => s.recipeBookInitialTab);
@@ -299,6 +304,7 @@ export const App: React.FC = () => {
 
   // Kitchen store
   const station = useKitchenStore((s) => s.station);
+  const activeStoveVessel = useKitchenStore((s) => s.activeStoveVessel);
   const timeScale = useKitchenStore((s) => s.timeScale);
   const basket = useKitchenStore((s) => s.basket);
   const activePrepId = useKitchenStore((s) => s.activePrepId);
@@ -541,6 +547,7 @@ export const App: React.FC = () => {
             setStation('pantry');
           }}
           onOpenRecipeBook={openRecipeBook}
+          onOpenDagStudio={() => setDagStudioOpen(true)}
         />
       )}
 
@@ -639,6 +646,16 @@ export const App: React.FC = () => {
                 {recipes.length > 0 && (
                   <span className="nav-count">{recipes.length}</span>
                 )}
+              </button>
+              <button
+                type="button"
+                className={`station-btn ${dagStudioOpen ? 'active' : ''}`}
+                onClick={() => setDagStudioOpen(true)}
+                id="nav-dag-studio"
+                title="Open Culinary DAG Studio"
+              >
+                <GitBranch size={14} />
+                DAG Studio
               </button>
             </nav>
 
@@ -740,6 +757,66 @@ export const App: React.FC = () => {
                 />
               )}
 
+              {/* Bottom Ingredient Bar (Stove Station) */}
+              {station === 'stove' && (
+                <div
+                  id="stove-ingredient-bar"
+                  className="stove-ingredient-bar"
+                  role="toolbar"
+                  aria-label="Add basket ingredients to active stovetop vessel"
+                >
+                  <span className="stove-bar-label">
+                    Add to {activeStoveVessel === 'pot' ? 'Pot' : 'Skillet'}:
+                  </span>
+                  {basket.length === 0 ? (
+                    <>
+                      <span className="stove-ingredient-empty">
+                        Basket empty — grab ingredients in Pantry
+                      </span>
+                      <button
+                        type="button"
+                        className="stove-pantry-btn"
+                        onClick={() => setStation('pantry')}
+                      >
+                        Go to Pantry
+                      </button>
+                    </>
+                  ) : (
+                    basket.map((item) => {
+                      const def = INGREDIENTS[item.defId];
+                      const shortName = def?.name ?? item.defId;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className="stove-ingredient-chip"
+                          onClick={() =>
+                            sendToVessel(
+                              item.id,
+                              activeStoveVessel === 'pot' ? 'pot' : 'pan'
+                            )
+                          }
+                          title={`Add ${shortName}${item.cutStyle !== 'whole' ? ` (${item.cutStyle})` : ''} to ${activeStoveVessel === 'pot' ? 'Sage Stockpot' : 'Brass Skillet'}`}
+                        >
+                          <span
+                            className="swatch-dot"
+                            style={{ backgroundColor: def?.baseColor }}
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {item.quantity > 1 ? `${item.quantity}× ` : ''}
+                            {shortName}
+                          </span>
+                          {item.cutStyle !== 'whole' && (
+                            <span className="cut-tag">{item.cutStyle}</span>
+                          )}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+
               {/* Bottom HUD row: compact Chef's HUD + 3D-only quick action bar */}
               {(chefHud || !dockOpen) && (
                 <div className="hud-bottom-row">
@@ -829,6 +906,11 @@ export const App: React.FC = () => {
           onClose={() => setViewingRecipe(null)}
           onForkRecipe={forkRecipe}
         />
+      )}
+
+      {/* Culinary DAG Studio Overlay */}
+      {dagStudioOpen && (
+        <DagStudio onClose={() => setDagStudioOpen(false)} />
       )}
 
       {/* Feedback Toast (global fallback outside Creative stage / over modals) */}

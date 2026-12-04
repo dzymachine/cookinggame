@@ -59,6 +59,7 @@ describe('Cooking simulation engine', () => {
     expect(cleanPan.items).toHaveLength(0);
     expect(cleanPan.hasBurntBits).toBe(false);
     expect(cleanPan.burntLevel).toBe(0);
+    expect(cleanPan.cookedSec).toBe(0);
   });
 
   it('treats paused timeScale (0) as a strict no-op', () => {
@@ -71,9 +72,11 @@ describe('Cooking simulation engine', () => {
 
   it('returns the exact idle vessel reference without allocating when idle', () => {
     const pan = createVessel('pan', 'pan_idle', 'Brass Skillet');
+    expect(pan.cookedSec).toBe(0);
     expect(stepVessel(pan, 0.2, 1)).toBe(pan);
 
     const oven = createVessel('baking_dish', 'oven_idle', 'Baking Dish');
+    expect(oven.cookedSec).toBe(0);
     expect(stepVessel(oven, 0.2, 5)).toBe(oven);
 
     // Non-idle (cooling down from 80C) still steps temperature toward ambient
@@ -81,12 +84,19 @@ describe('Cooking simulation engine', () => {
     const stepped = stepVessel(cooling, 0.2, 1);
     expect(stepped).not.toBe(cooling);
     expect(stepped.temperatureC).toBeLessThan(80);
+    expect(stepped.cookedSec).toBe(0);
+
+    // Non-zero cookedSec prevents idle fast-path until replaceVessel resets it
+    const usedPan = { ...pan, cookedSec: 12 };
+    expect(stepVessel(usedPan, 0.2, 1)).not.toBe(usedPan);
+    const resetUsed = replaceVessel(usedPan);
+    expect(resetUsed.cookedSec).toBe(0);
+    expect(stepVessel(resetUsed, 0.2, 1)).toBe(resetUsed);
   });
 
   it('calculates macros, chef notes, burnt penalties, and generates real-life recipe', () => {
     const onion = createItem('yellow_onion', 1, 'diced', 'o');
     onion.stage = 'caramelized';
-    onion.realLifeCookedSec = 1800;
 
     const butter = createItem('butter', 2, 'whole', 'b');
     butter.stage = 'melted';
@@ -107,9 +117,15 @@ describe('Cooking simulation engine', () => {
 
     const real = generateRealLifeRecipe([], [onion, butter, salt, lemon]);
     expect(real.ingredients.length).toBe(4);
+    expect(real.cookTimeMin).toBe(30);
     expect(
       real.steps.some((s) => s.toLowerCase().includes('30–35 minutes'))
     ).toBe(true);
+
+    const egg = createItem('egg', 1, 'whole', 'e_time');
+    egg.stage = 'cooked_through';
+    const customTimed = generateRealLifeRecipe([], [egg], 600);
+    expect(customTimed.cookTimeMin).toBe(10);
   });
 
   it('raises mixProgress and stirCount on stirVessel, limits burn-protection to hot active heat, and resets on replaceVessel', () => {
@@ -165,10 +181,12 @@ describe('Cooking simulation engine', () => {
     expect(pan.mixProgress).toBe(1);
     expect(pan.items[0].burnProgress).toBe(0);
 
-    // Replacing vessel clears mixProgress and stirCount
+    // Replacing vessel clears mixProgress, stirCount, and cookedSec
+    pan.cookedSec = 42;
     const fresh = replaceVessel(pan);
     expect(fresh.mixProgress).toBe(0);
     expect(fresh.stirCount).toBe(0);
+    expect(fresh.cookedSec).toBe(0);
     expect(fresh.items).toHaveLength(0);
   });
 
@@ -240,7 +258,7 @@ describe('Cooking simulation engine', () => {
     expect(e4.viscosity).toBeLessThanOrEqual(1.0);
   });
 
-  it('tracks only main ingredients in UI helpers while seasonings and lemon stay untracked and olive oil resists burning', () => {
+  it('tracks whole-vessel cookedSec only when hot with items and keeps seasonings/lemon untracked while olive oil resists burning', () => {
     expect(isTrackedCookingIngredient('yellow_onion')).toBe(true);
     expect(isTrackedCookingIngredient('chicken_breast')).toBe(true);
     expect(isTrackedCookingIngredient('butter')).toBe(true);
@@ -251,13 +269,22 @@ describe('Cooking simulation engine', () => {
     expect(isTrackedCookingIngredient('olive_oil')).toBe(false);
     expect(isTrackedCookingIngredient('lemon')).toBe(false);
 
+    // Preheating an empty pan does NOT advance cookedSec
     let pan = createVessel('pan', 'pan_untracked', 'Skillet');
     pan = setVesselHeat(pan, 'high');
+    pan = stepVessel(pan, 5, 1);
+    expect(pan.cookedSec).toBe(0);
+    expect(pan.temperatureC).toBeGreaterThan(55);
+
     pan = addItemToVessel(pan, createItem('olive_oil', 1, 'whole', 'oil'));
     pan = addItemToVessel(pan, createItem('kosher_salt', 1, 'whole', 'salt'));
     pan = addItemToVessel(pan, createItem('black_pepper', 1, 'whole', 'pep'));
     pan = addItemToVessel(pan, createItem('lemon', 1, 'whole', 'lem'));
     pan = addItemToVessel(pan, createItem('yellow_onion', 1, 'diced', 'onion'));
+
+    // Paused (userTimeScale === 0) does NOT advance cookedSec
+    pan = stepVessel(pan, 10, 0);
+    expect(pan.cookedSec).toBe(0);
 
     for (let i = 0; i < 60; i++) {
       pan = stepVessel(pan, 1, 1);
@@ -269,18 +296,23 @@ describe('Cooking simulation engine', () => {
     const lemon = pan.items.find((x) => x.defId === 'lemon')!;
     const onion = pan.items.find((x) => x.defId === 'yellow_onion')!;
 
+    // Single whole-vessel cook timer advances 1x userTimeScale across active heat
+    expect(pan.cookedSec).toBe(60);
     // Olive oil warms/shimmers but resists burning across 60s on high heat
-    expect(oil.realLifeCookedSec).toBeGreaterThan(0);
     expect(oil.stage).toBe('golden');
     expect(salt.stage).toBe('raw');
-    expect(salt.realLifeCookedSec).toBe(0);
     expect(pepper.stage).toBe('raw');
-    expect(pepper.realLifeCookedSec).toBe(0);
     expect(lemon.stage).toBe('raw');
-    expect(lemon.realLifeCookedSec).toBe(0);
     // Main ingredient still cooks normally with olive oil acting as fat
-    expect(onion.realLifeCookedSec).toBeGreaterThan(0);
     expect(onion.stage).not.toBe('raw');
+
+    // User timeScale (2x) scales vessel cookedSec linearly
+    pan = stepVessel(pan, 5, 2);
+    expect(pan.cookedSec).toBe(70);
+
+    // Replacing vessel resets cookedSec to 0
+    const swapped = replaceVessel(pan);
+    expect(swapped.cookedSec).toBe(0);
   });
 
   it('cooks and burns minced garlic faster than whole garlic and slows overcrowded pans', () => {

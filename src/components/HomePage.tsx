@@ -11,6 +11,7 @@ import {
   UserPlus,
   ArrowRight,
   History,
+  GitBranch,
 } from 'lucide-react';
 import { UserProfile, UserStats } from '../sim/types';
 
@@ -25,6 +26,7 @@ interface HomePageProps {
   onLogout: () => Promise<void>;
   onEnterCreative: () => void;
   onOpenRecipeBook: (initialTab?: 'recipes' | 'trails') => void;
+  onOpenDagStudio?: () => void;
 }
 
 export const HomePage: React.FC<HomePageProps> = ({
@@ -38,6 +40,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   onLogout,
   onEnterCreative,
   onOpenRecipeBook,
+  onOpenDagStudio,
 }) => {
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -67,17 +70,30 @@ export const HomePage: React.FC<HomePageProps> = ({
             </div>
           </div>
 
-          <span
-            className={`db-status-pill ${usingDb ? 'connected' : 'offline'}`}
-            title={
-              usingDb
-                ? 'Connected to local SQLite database (data/mise_en_place.sqlite)'
-                : 'SQLite API server offline; using browser storage fallback'
-            }
-          >
-            <Database size={12} />
-            {usingDb ? 'SQLite DB Connected' : 'Local Fallback'}
-          </span>
+          <div className="home-top-actions">
+            {onOpenDagStudio && (
+              <button
+                type="button"
+                className="ghost-btn small"
+                onClick={onOpenDagStudio}
+                id="home-open-dag-studio"
+              >
+                <GitBranch size={13} />
+                DAG Studio
+              </button>
+            )}
+            <span
+              className={`db-status-pill ${usingDb ? 'connected' : 'offline'}`}
+              title={
+                usingDb
+                  ? 'Connected to local SQLite database (data/mise_en_place.sqlite)'
+                  : 'SQLite API server offline; using browser storage fallback'
+              }
+            >
+              <Database size={12} />
+              {usingDb ? 'SQLite DB Connected' : 'Local Fallback'}
+            </span>
+          </div>
         </div>
 
         {/* Auth Gate (Dev Login MVP) vs Signed-In Hub */}

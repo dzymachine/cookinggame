@@ -20,7 +20,6 @@ import {
 } from '@react-three/rapier';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import { computeVesselEmulsion, getItemVisualColor } from '../sim/engine';
-import { INGREDIENTS } from '../sim/ingredients';
 import { KitchenItem, VesselEmulsion, VesselState } from '../sim/types';
 import { useKitchenStore } from '../store/useKitchenStore';
 import { useUiStore } from '../store/useUiStore';
@@ -35,7 +34,7 @@ export interface SkilletStirSystemProps {
   vessel?: VesselState;
   stirPulse?: number;
   enabled: boolean; // true when at stove station in creative mode
-  onQuickClick?: () => void; // called on tap/click without drag (e.g., drop item or one-click auto stir)
+  onQuickClick?: () => void; // called on tap/click without drag (e.g., one-click auto stir)
   onAutoStirComplete?: () => void;
 }
 
@@ -1252,12 +1251,6 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
     panVisualEqual
   );
   const timeScale = useKitchenStore((s) => s.timeScale);
-  const basketHintKey = useKitchenStore((s) => {
-    if (s.basket.length === 0) return '0';
-    const active =
-      s.basket.find((b) => b.id === s.activePrepId) ?? s.basket[0];
-    return active ? `${s.basket.length}:${active.id}:${active.defId}` : '0';
-  });
 
   const vessel = vesselProp ?? storePan;
   const emulsion = useMemo(() => computeVesselEmulsion(vessel), [vessel]);
@@ -1762,23 +1755,20 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
     hint: string;
     cursor: string;
   } => {
-    const k = useKitchenStore.getState();
-    if (k.basket.length > 0) {
-      const active =
-        k.basket.find((b) => b.id === k.activePrepId) ?? k.basket[0] ?? null;
-      const activeName = active
-        ? INGREDIENTS[active.defId]?.name ?? 'prepped item'
-        : 'prepped item';
+    const panItems = vesselProp
+      ? vesselProp.items
+      : useKitchenStore.getState().vessels.pan.items;
+    if (panItems.length > 0) {
       return {
-        hint: `Click Skillet to drop ${activeName} in (or drag to stir)`,
-        cursor: 'pointer',
+        hint: 'Click or drag inside skillet to stir · Double-click to toss',
+        cursor: 'grab',
       };
     }
     return {
-      hint: 'Drag across skillet to stir • click to auto-stir • double-click to toss',
-      cursor: 'grab',
+      hint: 'Select an ingredient below to add to the skillet',
+      cursor: 'pointer',
     };
-  }, []);
+  }, [vesselProp]);
 
   const stopDragging = useCallback(() => {
     const st = spoonStateRef.current;
@@ -1829,7 +1819,7 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
       document.body.style.cursor = st.dragging ? 'grabbing' : cursor;
       useUiStore.getState().setHoverHint(hint);
     }
-  }, [enabled, vessel.items.length, basketHintKey, computeSkilletHoverHint]);
+  }, [enabled, vessel.items.length, computeSkilletHoverHint]);
 
   const getLocalClampedPoint = useCallback(
     (

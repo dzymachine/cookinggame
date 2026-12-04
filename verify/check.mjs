@@ -39,10 +39,17 @@ function transpileFile(relPath, outName, rewriteImports = {}) {
   return pathToFileURL(dest).href;
 }
 
+fs.copyFileSync(
+  path.join(process.cwd(), 'src/sim/culinaryGraph.json'),
+  path.join(tmpDir, 'culinaryGraph.json')
+);
 transpileFile('src/sim/ingredients.ts', 'ingredients.mjs');
+transpileFile('src/sim/culinaryGraph.ts', 'culinaryGraph.mjs');
 const engineUrl = transpileFile('src/sim/engine.ts', 'engine.mjs', {
   "'./ingredients'": "'./ingredients.mjs'",
   '"./ingredients"': '"./ingredients.mjs"',
+  "'./culinaryGraph'": "'./culinaryGraph.mjs'",
+  '"./culinaryGraph"': '"./culinaryGraph.mjs"',
 });
 const sim = await import(engineUrl);
 

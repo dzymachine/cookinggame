@@ -545,9 +545,17 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
     }
   }, []);
 
+  const pantryGrabLabel = (defId: string, grabText: string): string => {
+    const count = basket.reduce(
+      (sum, b) => (b.defId === defId ? sum + b.quantity : sum),
+      0
+    );
+    return count > 0 ? `${grabText} · ${count} in basket` : grabText;
+  };
+
   const onClickPantryItem = useCallback((defId: string) => {
     if (useUiStore.getState().screen !== 'creative') return;
-    useKitchenStore.getState().toggleBasketItem(defId);
+    useKitchenStore.getState().addToBasket(defId);
   }, []);
 
   const onRemoveBasketItem = useCallback((itemId: string) => {
@@ -588,13 +596,12 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
       k.setStation('stove');
       return;
     }
-    const active = k.basket.find((b) => b.id === k.activePrepId) ?? k.basket[0] ?? null;
-    if (active) {
-      k.sendToVessel(active.id, 'pan');
-    } else if (k.vessels.pan.items.length > 0) {
+    if (k.vessels.pan.items.length > 0) {
       k.stir('pan');
     } else {
-      useUiStore.getState().showToast('Skillet is empty — grab ingredients in the Pantry or click Olive Oil / Spices!');
+      useUiStore
+        .getState()
+        .showToast('Select an ingredient at the bottom to add to the skillet.');
     }
   }, []);
 
@@ -1447,11 +1454,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
 
         {/* COUNTER CRATE: Yellow Onion (Poly Haven CC0), Roma Tomato, Garlic */}
         <InteractiveProp
-          label={
-            basket.some((b) => b.defId === 'yellow_onion')
-              ? 'Click to remove Yellow Onion from basket'
-              : 'Click to grab Yellow Onion (+1)'
-          }
+          label={pantryGrabLabel('yellow_onion', 'Click to grab Yellow Onion (+1)')}
           position={[-0.58, 0.13, 0.14]}
           interactive={isCreative}
           onHoverHint={onHoverHint}
@@ -1476,11 +1479,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
         </InteractiveProp>
 
         <InteractiveProp
-          label={
-            basket.some((b) => b.defId === 'tomato')
-              ? 'Click to remove Roma Tomato from basket'
-              : 'Click to grab Roma Tomato (+1)'
-          }
+          label={pantryGrabLabel('tomato', 'Click to grab Roma Tomato (+1)')}
           position={[-0.35, 0.13, 0.18]}
           interactive={isCreative}
           onHoverHint={onHoverHint}
@@ -1497,11 +1496,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
         </InteractiveProp>
 
         <InteractiveProp
-          label={
-            basket.some((b) => b.defId === 'garlic')
-              ? 'Click to remove Garlic Clove from basket'
-              : 'Click to grab Garlic Clove (+1)'
-          }
+          label={pantryGrabLabel('garlic', 'Click to grab Garlic Clove (+1)')}
           position={[-0.13, 0.13, 0.12]}
           interactive={isCreative}
           onHoverHint={onHoverHint}
@@ -1519,11 +1514,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
 
         {/* COUNTER RIGHT: Chicken Breast Tray & Unsalted Butter Dish */}
         <InteractiveProp
-          label={
-            basket.some((b) => b.defId === 'chicken_breast')
-              ? 'Click to remove Chicken Breast from basket'
-              : 'Click to grab Chicken Breast (+1)'
-          }
+          label={pantryGrabLabel('chicken_breast', 'Click to grab Chicken Breast (+1)')}
           position={[0.2, 0.01, 0.22]}
           interactive={isCreative}
           onHoverHint={onHoverHint}
@@ -1540,11 +1531,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
         </InteractiveProp>
 
         <InteractiveProp
-          label={
-            basket.some((b) => b.defId === 'butter')
-              ? 'Click to remove Unsalted Butter from basket'
-              : 'Click to grab Unsalted Butter (+1 tbsp)'
-          }
+          label={pantryGrabLabel('butter', 'Click to grab Unsalted Butter (+1 tbsp)')}
           position={[0.52, 0.01, 0.22]}
           interactive={isCreative}
           onHoverHint={onHoverHint}
@@ -1562,11 +1549,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
 
         {/* PANTRY SHELF: Artisan Pasta Jar & Carved Wood Farm Egg Bowl */}
         <InteractiveProp
-          label={
-            basket.some((b) => b.defId === 'pasta')
-              ? 'Click to remove Artisan Pasta from basket'
-              : 'Click to grab Artisan Pasta (+1 cup)'
-          }
+          label={pantryGrabLabel('pasta', 'Click to grab Artisan Pasta (+1 cup)')}
           position={[-0.3, 0.45, -0.14]}
           interactive={isCreative}
           onHoverHint={onHoverHint}
@@ -1583,11 +1566,7 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
         </InteractiveProp>
 
         <InteractiveProp
-          label={
-            basket.some((b) => b.defId === 'egg')
-              ? 'Click to remove Farm Egg from basket'
-              : 'Click to grab Farm Egg (+1)'
-          }
+          label={pantryGrabLabel('egg', 'Click to grab Farm Egg (+1)')}
           position={[0.24, 0.45, -0.14]}
           interactive={isCreative}
           onHoverHint={onHoverHint}
@@ -1894,11 +1873,9 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
               onHoverHint(
                 k.station !== 'stove'
                   ? 'Click Skillet to cook at the Stove'
-                  : k.basket.length > 0
-                    ? 'Click Skillet to drop active prepped item in'
-                    : k.vessels.pan.items.length > 0
-                      ? 'Drag inside skillet to stir, or click to auto-stir'
-                      : 'Hammered Brass Skillet — grab ingredients first'
+                  : k.vessels.pan.items.length > 0
+                    ? 'Click or drag inside skillet to stir · Double-click to toss'
+                    : 'Select an ingredient below to add to the skillet'
               );
             }}
             onPointerOut={(e) => {

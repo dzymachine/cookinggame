@@ -1,3 +1,14 @@
+import culinaryGraphJson from './culinaryGraph.json' with { type: 'json' };
+import {
+  canStirAdvanceForm,
+  getInitialFormForIngredient,
+  getSortedDishTransformRules,
+  matchesStirCondition,
+  resolveCookFormTransition,
+  resolveStirFormTransition,
+  type CulinaryGraph,
+  type DishTransformRule,
+} from './culinaryGraph';
 import { INGREDIENTS } from './ingredients';
 import {
   ActionLogEntry,
@@ -17,6 +28,8 @@ import {
   VesselState,
   VesselType,
 } from './types';
+
+export const CULINARY_GRAPH = culinaryGraphJson as CulinaryGraph;
 
 export const HEAT_LABELS: Record<HeatLevel, string> = {
   off: 'Off',
@@ -131,6 +144,7 @@ export function createVessel(
     burntLevel: 0,
     mixProgress: 0,
     stirCount: 0,
+    cookedSec: 0,
     elapsedSec: 0,
     lastStirSec: 0,
   };
@@ -175,7 +189,11 @@ export const CUT_COOK_MULT: Record<CutStyle, number> = {
   minced: 1.65,
 };
 
-export function stirVessel(vessel: VesselState, amount = 0.22): VesselState {
+export function stirVessel(
+  vessel: VesselState,
+  amount = 0.22,
+  graph: CulinaryGraph = CULINARY_GRAPH
+): VesselState {
   if (vessel.items.length === 0) return vessel;
   const safeAmount = Number.isFinite(amount) ? Math.max(0, amount) : 0.22;
   const prevMix = Number.isFinite(vessel.mixProgress) ? vessel.mixProgress : 0;
@@ -196,14 +214,15 @@ export function stirVessel(vessel: VesselState, amount = 0.22): VesselState {
           ? item.burnProgress
           : Math.max(0, item.burnProgress - 0.06);
 
-      const canWhiskEgg =
-        item.defId === 'egg' &&
-        item.cookProgress < 0.6 &&
-        item.stage !== 'burnt' &&
-        item.form !== 'omelette' &&
-        item.form !== 'scrambled';
+      const canWhisk = canStirAdvanceForm(
+        graph,
+        item.defId,
+        item.form,
+        item.cookProgress,
+        item.stage
+      );
 
-      if (!canWhiskEgg) {
+      if (!canWhisk) {
         return nextBurnProgress === item.burnProgress
           ? item
           : { ...item, burnProgress: nextBurnProgress };
@@ -213,12 +232,13 @@ export function stirVessel(vessel: VesselState, amount = 0.22): VesselState {
         1,
         (item.whiskProgress ?? 0) + Math.max(0.18, safeAmount * 1.1)
       );
-      const nextForm: ItemForm =
-        item.form === 'whisked' || nextWhisk >= 0.55
-          ? 'whisked'
-          : item.form === 'yolk_broken' || nextWhisk >= 0.15
-            ? 'yolk_broken'
-            : 'intact';
+      const nextForm = resolveStirFormTransition(
+        graph,
+        item.defId,
+        item.form,
+        nextWhisk,
+        item.cookProgress
+      ) as ItemForm | undefined;
 
       return {
         ...item,
@@ -239,6 +259,7 @@ export function replaceVessel(vessel: VesselState): VesselState {
     temperatureC: 22,
     mixProgress: 0,
     stirCount: 0,
+    cookedSec: 0,
     elapsedSec: 0,
     lastStirSec: 0,
   };
@@ -258,6 +279,9 @@ export function createItem(
     throw new Error(`Quantity must be positive, received: ${quantity}`);
   }
   const grams = Number((quantity * def.gramsPerUnit).toFixed(1));
+  const initialForm = getInitialFormForIngredient(CULINARY_GRAPH, defId) as
+    | ItemForm
+    | undefined;
   return {
     id: `${defId}_${Date.now()}_${idSuffix ?? Math.random().toString(36).slice(2, 7)}`,
     defId,
@@ -269,131 +293,165 @@ export function createItem(
     caramelizeProgress: 0,
     burnProgress: 0,
     temperatureC: 20,
-    realLifeCookedSec: 0,
     lastHeatLevel: 'off',
-    form: defId === 'egg' ? 'intact' : undefined,
+    form: initialForm,
     whiskProgress: 0,
   };
 }
 
-interface DishTransformRule {
-  id: string;
-  matches: (vessel: VesselState, timeSinceStir: number) => boolean;
-  apply: (vessel: VesselState, timeSinceStir: number) => VesselState;
-}
-
-function isTriggerWhiskedEgg(
-  item: KitchenItem,
-  minCookProgress: number
+function matchesDishRule(
+  vessel: VesselState,
+  rule: DishTransformRule,
+  timeSinceStir: number
 ): boolean {
-  return (
-    item.defId === 'egg' &&
-    item.form === 'whisked' &&
-    item.cookProgress >= minCookProgress &&
-    item.stage !== 'burnt'
-  );
-}
+  if (
+    rule.vesselTypes.length > 0 &&
+    !rule.vesselTypes.includes(vessel.type)
+  ) {
+    return false;
+  }
+  if (
+    !matchesStirCondition(
+      rule.stirCondition,
+      timeSinceStir,
+      vessel.stirCount ?? 0
+    )
+  ) {
+    return false;
+  }
+  if (rule.required.length === 0) return false;
 
-function isOmeletteCompatible(item: KitchenItem): boolean {
-  if (item.stage === 'burnt' || item.defId === 'pasta') return false;
-  if (item.defId === 'egg') return item.form === 'whisked';
+  for (const req of rule.required) {
+    const minCount = req.minCount ?? 1;
+    const count = vessel.items.filter(
+      (item) =>
+        item.defId === req.defId &&
+        item.stage !== 'burnt' &&
+        item.cookProgress >= rule.minCookProgress &&
+        (req.form === undefined || item.form === req.form)
+    ).length;
+    if (count < minCount) {
+      return false;
+    }
+  }
   return true;
 }
 
-const DISH_TRANSFORM_RULES: DishTransformRule[] = [
-  {
-    id: 'scrambled_eggs',
-    matches: (vessel, timeSinceStir) =>
-      timeSinceStir <= 4 &&
-      (vessel.stirCount ?? 0) > 0 &&
-      vessel.items.some((item) => isTriggerWhiskedEgg(item, 0.52)),
-    apply: (vessel) => ({
+function isItemCompatibleWithRule(
+  item: KitchenItem,
+  rule: DishTransformRule
+): boolean {
+  if (item.stage === 'burnt') return false;
+  if (rule.excludeIds.includes(item.defId)) return false;
+
+  const matchingReqs = rule.required.filter((r) => r.defId === item.defId);
+  if (matchingReqs.length > 0) {
+    return matchingReqs.some(
+      (r) => r.form === undefined || item.form === r.form
+    );
+  }
+
+  const def = INGREDIENTS[item.defId];
+  if (!def) return false;
+  return (
+    rule.absorbTags.includes('*') || rule.absorbTags.includes(def.category)
+  );
+}
+
+function executeDishRule(
+  vessel: VesselState,
+  rule: DishTransformRule
+): VesselState {
+  const mode =
+    rule.mode ?? (rule.absorbTags.length > 0 ? 'composite' : 'in_place');
+  const resultDefId = rule.resultDefId ?? rule.required[0]?.defId;
+  if (!resultDefId) return vessel;
+  const resultForm = rule.resultForm as ItemForm;
+
+  if (mode === 'in_place') {
+    return {
       ...vessel,
-      items: vessel.items.map((item) =>
-        isTriggerWhiskedEgg(item, 0.52)
-          ? { ...item, form: 'scrambled' }
-          : item
-      ),
-    }),
-  },
-  {
-    id: 'omelette',
-    matches: (vessel, timeSinceStir) =>
-      vessel.type === 'pan' &&
-      timeSinceStir > 4 &&
-      vessel.items.some((item) => isTriggerWhiskedEgg(item, 0.72)),
-    apply: (vessel) => {
-      const absorbedItems: KitchenItem[] = [];
-      const remainingItems: KitchenItem[] = [];
-      let insertAt = -1;
+      items: vessel.items.map((item) => {
+        const isTriggerItem =
+          item.stage !== 'burnt' &&
+          item.cookProgress >= rule.minCookProgress &&
+          rule.required.some(
+            (req) =>
+              req.defId === item.defId &&
+              (req.form === undefined || item.form === req.form)
+          );
+        return isTriggerItem ? { ...item, form: resultForm } : item;
+      }),
+    };
+  }
 
-      for (const item of vessel.items) {
-        if (isOmeletteCompatible(item)) {
-          if (insertAt < 0) insertAt = remainingItems.length;
-          absorbedItems.push(item);
-        } else {
-          remainingItems.push(item);
-        }
-      }
+  const absorbedItems: KitchenItem[] = [];
+  const remainingItems: KitchenItem[] = [];
+  let insertAt = -1;
 
-      const whiskedEggs = absorbedItems.filter((i) => i.defId === 'egg');
-      if (whiskedEggs.length === 0) return vessel;
+  for (const item of vessel.items) {
+    if (isItemCompatibleWithRule(item, rule)) {
+      if (insertAt < 0) insertAt = remainingItems.length;
+      absorbedItems.push(item);
+    } else {
+      remainingItems.push(item);
+    }
+  }
 
-      const leadEgg = whiskedEggs.reduce(
-        (best, cur) => (cur.cookProgress > best.cookProgress ? cur : best),
-        whiskedEggs[0]
-      );
+  const leadCandidates = absorbedItems.filter((i) => i.defId === resultDefId);
+  const anchorPool = leadCandidates.length > 0 ? leadCandidates : absorbedItems;
+  if (anchorPool.length === 0) return vessel;
 
-      const totalEggsQty = Number(
-        whiskedEggs.reduce((sum, e) => sum + e.quantity, 0).toFixed(2)
-      );
-      const totalGrams = Number(
-        absorbedItems.reduce((sum, i) => sum + i.grams, 0).toFixed(1)
-      );
-      const maxRealCookedSec = absorbedItems.reduce(
-        (max, i) => Math.max(max, i.realLifeCookedSec),
-        0
-      );
-      const maxWhiskProgress = whiskedEggs.reduce(
-        (max, e) => Math.max(max, e.whiskProgress ?? 1),
-        0
-      );
+  const leadItem = anchorPool.reduce(
+    (best, cur) => (cur.cookProgress > best.cookProgress ? cur : best),
+    anchorPool[0]
+  );
+  const totalLeadQty = Number(
+    anchorPool.reduce((sum, e) => sum + e.quantity, 0).toFixed(2)
+  );
+  const totalGrams = Number(
+    absorbedItems.reduce((sum, i) => sum + i.grams, 0).toFixed(1)
+  );
+  const maxWhiskProgress = anchorPool.reduce(
+    (max, e) => Math.max(max, e.whiskProgress ?? 1),
+    0
+  );
 
-      const compositeOmelette: KitchenItem = {
-        id: leadEgg.id,
-        defId: 'egg',
-        quantity: totalEggsQty,
-        grams: Math.max(0.1, totalGrams),
-        cutStyle: 'whole',
-        stage: leadEgg.stage,
-        cookProgress: leadEgg.cookProgress,
-        caramelizeProgress: leadEgg.caramelizeProgress,
-        burnProgress: leadEgg.burnProgress,
-        temperatureC: leadEgg.temperatureC,
-        realLifeCookedSec: maxRealCookedSec,
-        lastHeatLevel: leadEgg.lastHeatLevel,
-        form: 'omelette',
-        whiskProgress: maxWhiskProgress,
-        constituents: absorbedItems,
-      };
+  const compositeItem: KitchenItem = {
+    id: leadItem.id,
+    defId: resultDefId,
+    quantity: totalLeadQty,
+    grams: Math.max(0.1, totalGrams),
+    cutStyle: 'whole',
+    stage: leadItem.stage,
+    cookProgress: leadItem.cookProgress,
+    caramelizeProgress: leadItem.caramelizeProgress,
+    burnProgress: leadItem.burnProgress,
+    temperatureC: leadItem.temperatureC,
+    lastHeatLevel: leadItem.lastHeatLevel,
+    form: resultForm,
+    whiskProgress: maxWhiskProgress,
+    constituents: absorbedItems,
+  };
 
-      const nextItems = [...remainingItems];
-      nextItems.splice(Math.max(0, insertAt), 0, compositeOmelette);
+  const nextItems = [...remainingItems];
+  nextItems.splice(Math.max(0, insertAt), 0, compositeItem);
 
-      return {
-        ...vessel,
-        items: nextItems,
-      };
-    },
-  },
-];
+  return {
+    ...vessel,
+    items: nextItems,
+  };
+}
 
-export function applyDishTransformRules(vessel: VesselState): VesselState {
+export function applyDishTransformRules(
+  vessel: VesselState,
+  graph: CulinaryGraph = CULINARY_GRAPH
+): VesselState {
   const timeSinceStir = (vessel.elapsedSec ?? 0) - (vessel.lastStirSec ?? 0);
   let next = vessel;
-  for (const rule of DISH_TRANSFORM_RULES) {
-    if (rule.matches(next, timeSinceStir)) {
-      next = rule.apply(next, timeSinceStir);
+  for (const rule of getSortedDishTransformRules(graph)) {
+    if (matchesDishRule(next, rule, timeSinceStir)) {
+      next = executeDishRule(next, rule);
     }
   }
   return next;
@@ -413,12 +471,14 @@ export function stepVessel(
     !vessel.hasBurntBits &&
     vessel.burntLevel === 0 &&
     vessel.mixProgress === 0 &&
-    vessel.stirCount === 0
+    vessel.stirCount === 0 &&
+    (vessel.cookedSec ?? 0) === 0
   ) {
     return vessel;
   }
 
-  const nextElapsedSec = (vessel.elapsedSec ?? 0) + dtRealSec * userTimeScale;
+  const dtSim = dtRealSec * userTimeScale;
+  const nextElapsedSec = (vessel.elapsedSec ?? 0) + dtSim;
   const isOff =
     vessel.type === 'baking_dish'
       ? vessel.ovenTemp === 0
@@ -441,6 +501,10 @@ export function stepVessel(
     ? Math.min(1, (nextTemp - 55) / 165)
     : dialIntensity;
   const heatActive = carryoverActive || (dialIntensity > 0 && nextTemp >= 55);
+  const nextCookedSec =
+    heatActive && vessel.items.length > 0
+      ? (vessel.cookedSec ?? 0) + dtSim
+      : (vessel.cookedSec ?? 0);
 
   const hasFat = vessel.items.some(
     (item) => INGREDIENTS[item.defId]?.isFat && item.stage !== 'burnt'
@@ -497,9 +561,8 @@ export function stepVessel(
 
     const baseMult = getBaselineTimeMultiplier(def.idealRealCookSec);
     const cutMult = CUT_COOK_MULT[item.cutStyle] ?? 1.0;
-    const dtSimulatedRealSec = dtRealSec * userTimeScale * baseMult;
+    const dtSimulatedRealSec = dtSim * baseMult;
     const dtCook = dtSimulatedRealSec * cutMult * massFactor;
-    const nextRealCooked = item.realLifeCookedSec + dtSimulatedRealSec;
 
     const heatLabel: KitchenItem['lastHeatLevel'] = isOff
       ? item.lastHeatLevel
@@ -542,7 +605,6 @@ export function stepVessel(
         temperatureC: itemTemp,
         cookProgress: cookProg,
         burnProgress: nextBurnProg,
-        realLifeCookedSec: nextRealCooked,
         lastHeatLevel: heatLabel,
       };
     }
@@ -652,6 +714,14 @@ export function stepVessel(
       maxBurn = Math.max(maxBurn, Math.min(1, burnProg));
     }
 
+    const nextForm = resolveCookFormTransition(
+      CULINARY_GRAPH,
+      item.defId,
+      item.form,
+      cookProg,
+      stage
+    ) as ItemForm | undefined;
+
     return {
       ...item,
       temperatureC: itemTemp,
@@ -659,7 +729,7 @@ export function stepVessel(
       caramelizeProgress: caramProg,
       burnProgress: burnProg,
       stage,
-      realLifeCookedSec: nextRealCooked,
+      ...(nextForm !== item.form ? { form: nextForm } : {}),
       lastHeatLevel: heatLabel,
     };
   });
@@ -667,6 +737,7 @@ export function stepVessel(
   return applyDishTransformRules({
     ...vessel,
     elapsedSec: nextElapsedSec,
+    cookedSec: nextCookedSec,
     temperatureC: nextTemp,
     items: nextItems,
     hasBurntBits: anyNewBurnt,
@@ -1042,10 +1113,6 @@ export function flattenConstituents(items: KitchenItem[]): KitchenItem[] {
                 cookProgress: item.cookProgress,
                 burnProgress: item.burnProgress,
                 temperatureC: item.temperatureC,
-                realLifeCookedSec: Math.max(
-                  c.realLifeCookedSec,
-                  item.realLifeCookedSec
-                ),
                 lastHeatLevel: item.lastHeatLevel,
                 form: item.form ?? c.form,
               }
@@ -1226,18 +1293,6 @@ export function evaluateDish(
   const rawEgg = Boolean(
     eggEntry?.stages.has('raw') || eggEntry?.stages.has('warming')
   );
-  const hasWellCookedOmelette = flatItems.some(
-    (i) =>
-      i.defId === 'egg' &&
-      i.form === 'omelette' &&
-      (i.stage === 'cooked_through' || i.stage === 'seared')
-  );
-  const hasWellCookedScrambled = flatItems.some(
-    (i) =>
-      i.defId === 'egg' &&
-      i.form === 'scrambled' &&
-      (i.stage === 'cooked_through' || i.stage === 'seared')
-  );
 
   const hasSalt = byDefId.has('kosher_salt');
   const hasAcid = byDefId.has('lemon') || byDefId.has('tomato');
@@ -1296,16 +1351,23 @@ export function evaluateDish(
     score += 6;
     chefNotes.push('Egg is cooked gently until silky and set.');
   }
-  if (hasWellCookedOmelette) {
-    score += 8;
-    chefNotes.push(
-      'Silky folded omelette cooked gently with tender texture and well-integrated fillings.'
+  const creditedResultDefIds = new Set<string>();
+  for (const rule of getSortedDishTransformRules(CULINARY_GRAPH)) {
+    const resDefId = rule.resultDefId ?? rule.required[0]?.defId;
+    if (!resDefId || creditedResultDefIds.has(resDefId)) continue;
+    const matchedWellCooked = flatItems.some(
+      (i) =>
+        i.defId === resDefId &&
+        i.form === rule.resultForm &&
+        (i.stage === 'cooked_through' || i.stage === 'seared')
     );
-  } else if (hasWellCookedScrambled) {
-    score += 8;
-    chefNotes.push(
-      'Soft, creamy scrambled eggs folded gently over steady heat.'
-    );
+    if (matchedWellCooked) {
+      creditedResultDefIds.add(resDefId);
+      score += rule.scoreBonus;
+      if (rule.chefNote) {
+        chefNotes.push(rule.chefNote);
+      }
+    }
   }
   if (rawEgg) {
     score -= 16;
@@ -1377,7 +1439,8 @@ export function formatSimTime(sec: number): string {
 
 export function generateRealLifeRecipe(
   log: ActionLogEntry[],
-  platedItems: KitchenItem[]
+  platedItems: KitchenItem[],
+  vesselCookedSec?: number
 ): RealLifeRecipe {
   const flatItems = flattenConstituents(platedItems);
   const ingTotals = new Map<
@@ -1616,11 +1679,30 @@ export function generateRealLifeRecipe(
     steps.push('Combine your chosen ingredients and plate to serve.');
   }
 
-  const maxRealSec = flatItems.reduce(
-    (acc, i) => Math.max(acc, i.realLifeCookedSec),
-    0
+  const estimatedItemRealSec = flatItems.reduce((acc, item) => {
+    if (!isTrackedCookingIngredient(item.defId)) return acc;
+    const def = INGREDIENTS[item.defId];
+    if (!def) return acc;
+    if (item.stage === 'raw' && item.cookProgress <= 0) return acc;
+    if (item.defId === 'yellow_onion' && item.stage === 'caramelized') {
+      return Math.max(acc, 1800);
+    }
+    const progressFactor =
+      item.cookProgress > 0
+        ? Math.min(1.5, Math.max(0.4, item.cookProgress))
+        : 1;
+    return Math.max(acc, def.idealRealCookSec * progressFactor);
+  }, 0);
+  const safeVesselSec =
+    typeof vesselCookedSec === 'number' &&
+    Number.isFinite(vesselCookedSec) &&
+    vesselCookedSec > 0
+      ? vesselCookedSec
+      : 0;
+  const cookTimeMin = Math.max(
+    2,
+    Math.round(Math.max(safeVesselSec, estimatedItemRealSec) / 60)
   );
-  const cookTimeMin = Math.max(2, Math.round(maxRealSec / 60));
   const prepTimeMin = Math.max(3, prepCuts.length * 3 + 2);
 
   return {

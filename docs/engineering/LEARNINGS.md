@@ -56,3 +56,13 @@ A living log of architectural decisions, Three.js/R3F gotchas, and repo-specific
 ## Egg DAG, Dish Transform Rules & Cleanup (2026-12-04)
 - **Form DAG + Multiset Term-Rewriting (`src/sim/engine.ts`):** Separating physical `ItemForm` (`intact` → `yolk_broken` → `whisked` → `scrambled` / `omelette`) from thermal `CookStage` and rewriting compatible pan items into a composite `KitchenItem` with `constituents` lets `evaluateDish`, `generateRealLifeRecipe`, and `PlatedDish3D` treat an omelette as a single hero dish while preserving full ingredient nutrition and flavor.
 - **Vendor Dead-Code Pruning:** Removing unused shooter/terrain/weapon exports from `src/vendor/` (`VisualKit.js`, `VfxKit.js`, `GameFeel.js`) cut **2,841 lines (-111 KB)** of dead code without affecting runtime or tests.
+
+---
+
+## DAG Studio & Unchanging Stovetop Navigation Rules (2026-12-04)
+- **JSON-Backed Culinary Graph (`src/sim/culinaryGraph.json` + `src/sim/culinaryGraph.ts`):** Keeping the Form DAG and `dishTransformRules` in `culinaryGraph.json` with a pure-TS Kahn/DFS cycle validator (`validateCulinaryGraph`) lets `@xyflow/react` (`DagStudio.tsx`) edit and save rules via `PUT /api/dev/culinary-graph` while mathematically guaranteeing irreversibility.
+- **Unchanging Stovetop & Pantry UX Rules:**
+  - Pantry clicks always stack (`addToBasket`), never toggle-remove.
+  - At the stovetop, basket ingredients appear in `#stove-ingredient-bar` at the bottom; clicking the skillet only stirs (`stir('pan')`) and never auto-drops basket items.
+  - Right-sidebar pour/sprinkle buttons are removed at the stove (use the 3D bottles/lemons/spice rack directly).
+  - Cook time is tracked at the whole-vessel level (`VesselState.cookedSec`), not per individual ingredient.
