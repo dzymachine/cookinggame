@@ -50,3 +50,9 @@ A living log of architectural decisions, Three.js/R3F gotchas, and repo-specific
 ## Step 5 Learnings (2026-12-03)
 - **Vite 8 / Rolldown chunk splitting:** Use `build.rolldownOptions.output.codeSplitting.groups` with priority-ordered groups and a `vendor` catch-all (`priority: 10`) so vendor chunks stay acyclic and the app entry chunk (`index`) drops from `3.7 MB` to `251 kB` (`73 kB` gzip).
 - **Web Audio SFX allocation:** Share a single pre-generated 1s white-noise `AudioBuffer` in `KitchenAudioEngine` with randomized start offsets for chop transients, dry spice ticks, and stir swishes instead of allocating buffers per sound event.
+
+---
+
+## Egg DAG, Dish Transform Rules & Cleanup (2026-12-04)
+- **Form DAG + Multiset Term-Rewriting (`src/sim/engine.ts`):** Separating physical `ItemForm` (`intact` → `yolk_broken` → `whisked` → `scrambled` / `omelette`) from thermal `CookStage` and rewriting compatible pan items into a composite `KitchenItem` with `constituents` lets `evaluateDish`, `generateRealLifeRecipe`, and `PlatedDish3D` treat an omelette as a single hero dish while preserving full ingredient nutrition and flavor.
+- **Vendor Dead-Code Pruning:** Removing unused shooter/terrain/weapon exports from `src/vendor/` (`VisualKit.js`, `VfxKit.js`, `GameFeel.js`) cut **2,841 lines (-111 KB)** of dead code without affecting runtime or tests.

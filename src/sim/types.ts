@@ -22,6 +22,13 @@ export type TimeScale = 0 | 1 | 2 | 5;
 
 export type VesselType = 'pan' | 'pot' | 'baking_dish';
 
+export type ItemForm =
+  | 'intact'
+  | 'yolk_broken'
+  | 'whisked'
+  | 'scrambled'
+  | 'omelette';
+
 export type CookStage =
   | 'raw'
   | 'warming'
@@ -95,6 +102,9 @@ export interface KitchenItem {
   realLifeCookedSec: number;
   /** Dominant heat level used while cooking this item */
   lastHeatLevel: HeatLevel | `oven_${OvenTemp}`;
+  form?: ItemForm;
+  whiskProgress?: number;
+  constituents?: KitchenItem[];
 }
 
 export interface VesselState {
@@ -111,6 +121,8 @@ export interface VesselState {
   mixProgress: number;
   /** Total number of stirs performed in this vessel */
   stirCount: number;
+  elapsedSec?: number;
+  lastStirSec?: number;
 }
 
 export interface VesselEmulsion {

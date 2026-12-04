@@ -18,13 +18,6 @@ export const MaterialPreset: Readonly<{
   EMISSIVE: 'emissive';
 }>;
 
-export const SurfacePattern: Readonly<{
-  CONCRETE: 'concrete';
-  STEEL_PLATE: 'steel_plate';
-  BLOCKWORK: 'blockwork';
-  PAINTED_PANEL: 'painted_panel';
-}>;
-
 export function createMaterial(
   preset: string,
   overrides?: Record<string, unknown>
@@ -60,13 +53,6 @@ export function createFillLight(options?: {
   intensity?: number;
 }): THREE.HemisphereLight;
 
-export function createContactShadow(options?: {
-  radius?: number;
-  resolution?: number;
-  color?: string;
-  opacity?: number;
-}): THREE.Mesh;
-
 export function createSkyGradient(options?: {
   radius?: number;
   sunDirection?: number[];
@@ -79,13 +65,3 @@ export function createSkyGradient(options?: {
   cloudCoverage?: number;
   cloudOpacity?: number;
 }): THREE.Mesh;
-
-export function createSurfaceMaterial(options?: {
-  pattern?: string;
-  baseColor?: THREE.ColorRepresentation;
-  accentColor?: THREE.ColorRepresentation;
-  repeat?: number | [number, number];
-  normalScale?: number;
-  seed?: number;
-  size?: number;
-}): THREE.MeshStandardMaterial;

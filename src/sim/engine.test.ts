@@ -658,4 +658,218 @@ describe('Cooking simulation engine', () => {
     expect(potText).not.toContain('black pepper');
     expect(potText).not.toContain('lemon');
   });
+
+  it('transitions egg form intact -> yolk_broken -> whisked on stirVessel and stops whisking once cooked or transformed', () => {
+    let pan = createVessel('pan', 'pan_egg_whisk', 'Skillet');
+    const egg = createItem('egg', 2, 'whole', 'e_whisk');
+    const butter = createItem('butter', 1, 'whole', 'b_whisk');
+
+    expect(egg.form).toBe('intact');
+    expect(egg.whiskProgress).toBe(0);
+    expect(butter.form).toBeUndefined();
+
+    pan = addItemToVessel(pan, butter);
+    pan = addItemToVessel(pan, egg);
+
+    // 1st stir: 0.242 >= 0.15 -> yolk_broken
+    pan = stirVessel(pan);
+    expect(pan.stirCount).toBe(1);
+    expect(pan.lastStirSec).toBe(0);
+    expect(pan.items[1].whiskProgress).toBeCloseTo(0.242, 4);
+    expect(pan.items[1].form).toBe('yolk_broken');
+
+    // 2nd stir: 0.484 -> still yolk_broken
+    pan = stirVessel(pan);
+    expect(pan.items[1].whiskProgress).toBeCloseTo(0.484, 4);
+    expect(pan.items[1].form).toBe('yolk_broken');
+
+    // 3rd stir: 0.726 >= 0.55 -> whisked
+    pan = stirVessel(pan);
+    expect(pan.items[1].whiskProgress).toBeCloseTo(0.726, 4);
+    expect(pan.items[1].form).toBe('whisked');
+
+    // Once cookProgress >= 0.6 or burnt, stirring no longer advances whiskProgress
+    const settingEgg = createItem('egg', 1, 'whole', 'e_set');
+    settingEgg.cookProgress = 0.62;
+    let hotPan = createVessel('pan', 'pan_set', 'Skillet');
+    hotPan = addItemToVessel(hotPan, settingEgg);
+    hotPan = stirVessel(hotPan);
+    expect(hotPan.items[0].form).toBe('intact');
+    expect(hotPan.items[0].whiskProgress).toBe(0);
+  });
+
+  it('transitions whisked eggs to scrambled when stirred recently at cookProgress >= 0.52', () => {
+    let pan = createVessel('pan', 'pan_scramble', 'Skillet');
+    pan = setVesselHeat(pan, 'med');
+    pan = addItemToVessel(pan, createItem('butter', 1, 'whole', 'b_scr'));
+    pan = addItemToVessel(pan, createItem('egg', 2, 'whole', 'e_scr'));
+
+    // Whisk until form === 'whisked'
+    pan = stirVessel(pan);
+    pan = stirVessel(pan);
+    pan = stirVessel(pan);
+    expect(pan.items.find((i) => i.defId === 'egg')?.form).toBe('whisked');
+
+    // Cook while actively stirring every 2 seconds until scrambled triggers
+    for (let i = 0; i < 60; i++) {
+      pan = stepVessel(pan, 2, 1);
+      const egg = pan.items.find((x) => x.defId === 'egg')!;
+      if (egg.form === 'scrambled') break;
+      pan = stirVessel(pan);
+    }
+
+    const scrambled = pan.items.find((i) => i.defId === 'egg')!;
+    expect(scrambled.form).toBe('scrambled');
+    expect(scrambled.cookProgress).toBeGreaterThanOrEqual(0.52);
+
+    // Resting undisturbed afterwards keeps scrambled (never mutates to omelette)
+    for (let i = 0; i < 40; i++) {
+      pan = stepVessel(pan, 2, 1);
+    }
+    expect(pan.items).toHaveLength(2);
+    expect(pan.items.find((i) => i.defId === 'egg')!.form).toBe('scrambled');
+    expect(pan.items.find((i) => i.defId === 'egg')!.stage).toBe('cooked_through');
+
+    const scrambledEval = evaluateDish(pan.items, pan.hasBurntBits);
+    expect(
+      scrambledEval.chefNotes.some((n) => n.toLowerCase().includes('scrambled'))
+    ).toBe(true);
+  });
+
+  it('rewrites whisked egg and compatible pan fillings into a single composite omelette when cooked undisturbed', () => {
+    let pan = createVessel('pan', 'pan_omelette', 'Skillet');
+    pan = setVesselHeat(pan, 'med_low');
+    pan = addItemToVessel(pan, createItem('butter', 1, 'whole', 'b_om'));
+    pan = addItemToVessel(pan, createItem('yellow_onion', 1, 'diced', 'o_om'));
+    pan = addItemToVessel(pan, createItem('kosher_salt', 0.5, 'whole', 's_om'));
+
+    // Warm aromatics gently, then add eggs and whisk
+    for (let i = 0; i < 5; i++) {
+      pan = stepVessel(pan, 2, 1);
+    }
+    pan = addItemToVessel(pan, createItem('egg', 2, 'whole', 'e_om'));
+    pan = stirVessel(pan);
+    pan = stirVessel(pan);
+    pan = stirVessel(pan);
+    expect(pan.items.find((i) => i.defId === 'egg')?.form).toBe('whisked');
+
+    // Let rest undisturbed until omelette folds at cookProgress >= 0.72 and timeSinceStir > 4
+    for (let i = 0; i < 120; i++) {
+      pan = stepVessel(pan, 2, 1);
+      if (pan.items.some((x) => x.form === 'omelette')) break;
+    }
+
+    expect(pan.items).toHaveLength(1);
+    const omelette = pan.items[0];
+    expect(omelette.defId).toBe('egg');
+    expect(omelette.form).toBe('omelette');
+    expect(omelette.quantity).toBe(2);
+    expect(omelette.grams).toBeCloseTo(226.5, 1);
+    expect(omelette.constituents).toHaveLength(4);
+    expect(omelette.constituents!.map((c) => c.defId)).toEqual([
+      'butter',
+      'yellow_onion',
+      'kosher_salt',
+      'egg',
+    ]);
+    expect(omelette.cookProgress).toBeGreaterThanOrEqual(0.72);
+    expect(['seared', 'cooked_through']).toContain(omelette.stage);
+
+    // Pasta and burnt bits stay unabsorbed outside the omelette
+    let mixedPan = createVessel('pan', 'pan_mixed', 'Skillet');
+    mixedPan = setVesselHeat(mixedPan, 'med');
+    mixedPan.temperatureC = 170;
+    const whisked = createItem('egg', 1, 'whole', 'e_mix');
+    whisked.form = 'whisked';
+    whisked.whiskProgress = 0.8;
+    whisked.cookProgress = 0.75;
+    const pasta = createItem('pasta', 1, 'whole', 'p_mix');
+    const burntGarlic = createItem('garlic', 1, 'minced', 'g_mix');
+    burntGarlic.stage = 'burnt';
+    burntGarlic.burnProgress = 1.1;
+    mixedPan = addItemToVessel(mixedPan, whisked);
+    mixedPan = addItemToVessel(mixedPan, createItem('butter', 1, 'whole', 'b_mix'));
+    mixedPan = addItemToVessel(mixedPan, pasta);
+    mixedPan = addItemToVessel(mixedPan, burntGarlic);
+    mixedPan = stepVessel(mixedPan, 5, 1);
+
+    expect(mixedPan.items.map((i) => i.defId)).toEqual(['egg', 'pasta', 'garlic']);
+    expect(mixedPan.items[0].form).toBe('omelette');
+    expect(mixedPan.items[0].constituents!.map((c) => c.defId)).toEqual([
+      'egg',
+      'butter',
+    ]);
+
+    // Pot never creates an omelette even if undisturbed past 0.72
+    let pot = createVessel('pot', 'pot_no_om', 'Stockpot');
+    pot = setVesselHeat(pot, 'med');
+    pot.temperatureC = 170;
+    const potEgg = createItem('egg', 1, 'whole', 'e_pot');
+    potEgg.form = 'whisked';
+    potEgg.whiskProgress = 0.8;
+    potEgg.cookProgress = 0.8;
+    pot = addItemToVessel(pot, potEgg);
+    pot = stepVessel(pot, 5, 1);
+    expect(pot.items[0].form).toBe('whisked');
+  });
+
+  it('unwraps omelette constituents in evaluateDish and generateRealLifeRecipe with +8 bonus', () => {
+    let pan = createVessel('pan', 'pan_eval_om', 'Skillet');
+    pan = setVesselHeat(pan, 'med_low');
+    pan = addItemToVessel(pan, createItem('butter', 1, 'whole', 'b_eval'));
+    pan = addItemToVessel(pan, createItem('yellow_onion', 1, 'diced', 'o_eval'));
+    pan = addItemToVessel(pan, createItem('kosher_salt', 0.5, 'whole', 's_eval'));
+    pan = addItemToVessel(pan, createItem('egg', 2, 'whole', 'e_eval'));
+
+    pan = stirVessel(pan);
+    pan = stirVessel(pan);
+    pan = stirVessel(pan);
+
+    // Cook undisturbed through omelette transformation up to cooked_through
+    for (let i = 0; i < 140; i++) {
+      pan = stepVessel(pan, 2, 1);
+      const om = pan.items.find((x) => x.form === 'omelette');
+      if (om && om.stage === 'cooked_through') break;
+    }
+
+    const omelette = pan.items[0];
+    expect(omelette.form).toBe('omelette');
+    expect(omelette.stage).toBe('cooked_through');
+
+    const omeletteEval = evaluateDish(pan.items, pan.hasBurntBits);
+    const plainConstituents = omelette.constituents!.map((c) =>
+      c.defId === 'egg'
+        ? { ...c, form: 'intact' as const, stage: omelette.stage }
+        : c
+    );
+    const plainEval = evaluateDish(plainConstituents, false);
+
+    expect(omeletteEval.macros).toEqual(plainEval.macros);
+    expect(omeletteEval.flavor).toEqual(plainEval.flavor);
+    expect(omeletteEval.score).toBe(plainEval.score + 8);
+    expect(
+      omeletteEval.chefNotes.some((n) => n.toLowerCase().includes('omelette'))
+    ).toBe(true);
+
+    // Overcooked omelette loses the +8 well-cooked bonus
+    const overcookedOm = {
+      ...omelette,
+      stage: 'overcooked' as const,
+      cookProgress: 1.5,
+    };
+    const overEval = evaluateDish([overcookedOm], false);
+    expect(overEval.score).toBeLessThan(omeletteEval.score);
+    expect(
+      overEval.chefNotes.some((n) => n.toLowerCase().includes('omelette'))
+    ).toBe(false);
+
+    const recipe = generateRealLifeRecipe([], pan.items);
+    expect(recipe.ingredients).toHaveLength(4);
+    const ingText = recipe.ingredients.join(' | ');
+    expect(ingText).toContain('Unsalted Butter');
+    expect(ingText).toContain('Yellow Onion, diced');
+    expect(ingText).toContain('Kosher Salt');
+    expect(ingText).toContain('2 eggs Farm Egg');
+    expect(recipe.steps.join(' ').toLowerCase()).toContain('omelette');
+  });
 });

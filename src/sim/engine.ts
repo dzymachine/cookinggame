@@ -8,6 +8,7 @@ import {
   FlavorProfile,
   HeatLevel,
   IngredientDef,
+  ItemForm,
   KitchenItem,
   OvenTemp,
   RealLifeRecipe,
@@ -130,6 +131,8 @@ export function createVessel(
     burntLevel: 0,
     mixProgress: 0,
     stirCount: 0,
+    elapsedSec: 0,
+    lastStirSec: 0,
   };
 }
 
@@ -186,14 +189,44 @@ export function stirVessel(vessel: VesselState, amount = 0.22): VesselState {
     ...vessel,
     mixProgress: Math.min(1, Math.max(0, prevMix + safeAmount)),
     stirCount: prevCount + 1,
-    items: vessel.items.map((item) =>
-      item.stage === 'burnt' || !canPreventBurn
-        ? item
-        : {
-            ...item,
-            burnProgress: Math.max(0, item.burnProgress - 0.06),
-          }
-    ),
+    lastStirSec: vessel.elapsedSec ?? 0,
+    items: vessel.items.map((item) => {
+      const nextBurnProgress =
+        item.stage === 'burnt' || !canPreventBurn
+          ? item.burnProgress
+          : Math.max(0, item.burnProgress - 0.06);
+
+      const canWhiskEgg =
+        item.defId === 'egg' &&
+        item.cookProgress < 0.6 &&
+        item.stage !== 'burnt' &&
+        item.form !== 'omelette' &&
+        item.form !== 'scrambled';
+
+      if (!canWhiskEgg) {
+        return nextBurnProgress === item.burnProgress
+          ? item
+          : { ...item, burnProgress: nextBurnProgress };
+      }
+
+      const nextWhisk = Math.min(
+        1,
+        (item.whiskProgress ?? 0) + Math.max(0.18, safeAmount * 1.1)
+      );
+      const nextForm: ItemForm =
+        item.form === 'whisked' || nextWhisk >= 0.55
+          ? 'whisked'
+          : item.form === 'yolk_broken' || nextWhisk >= 0.15
+            ? 'yolk_broken'
+            : 'intact';
+
+      return {
+        ...item,
+        burnProgress: nextBurnProgress,
+        whiskProgress: nextWhisk,
+        form: nextForm,
+      };
+    }),
   };
 }
 
@@ -206,6 +239,8 @@ export function replaceVessel(vessel: VesselState): VesselState {
     temperatureC: 22,
     mixProgress: 0,
     stirCount: 0,
+    elapsedSec: 0,
+    lastStirSec: 0,
   };
 }
 
@@ -236,7 +271,132 @@ export function createItem(
     temperatureC: 20,
     realLifeCookedSec: 0,
     lastHeatLevel: 'off',
+    form: defId === 'egg' ? 'intact' : undefined,
+    whiskProgress: 0,
   };
+}
+
+interface DishTransformRule {
+  id: string;
+  matches: (vessel: VesselState, timeSinceStir: number) => boolean;
+  apply: (vessel: VesselState, timeSinceStir: number) => VesselState;
+}
+
+function isTriggerWhiskedEgg(
+  item: KitchenItem,
+  minCookProgress: number
+): boolean {
+  return (
+    item.defId === 'egg' &&
+    item.form === 'whisked' &&
+    item.cookProgress >= minCookProgress &&
+    item.stage !== 'burnt'
+  );
+}
+
+function isOmeletteCompatible(item: KitchenItem): boolean {
+  if (item.stage === 'burnt' || item.defId === 'pasta') return false;
+  if (item.defId === 'egg') return item.form === 'whisked';
+  return true;
+}
+
+const DISH_TRANSFORM_RULES: DishTransformRule[] = [
+  {
+    id: 'scrambled_eggs',
+    matches: (vessel, timeSinceStir) =>
+      timeSinceStir <= 4 &&
+      (vessel.stirCount ?? 0) > 0 &&
+      vessel.items.some((item) => isTriggerWhiskedEgg(item, 0.52)),
+    apply: (vessel) => ({
+      ...vessel,
+      items: vessel.items.map((item) =>
+        isTriggerWhiskedEgg(item, 0.52)
+          ? { ...item, form: 'scrambled' }
+          : item
+      ),
+    }),
+  },
+  {
+    id: 'omelette',
+    matches: (vessel, timeSinceStir) =>
+      vessel.type === 'pan' &&
+      timeSinceStir > 4 &&
+      vessel.items.some((item) => isTriggerWhiskedEgg(item, 0.72)),
+    apply: (vessel) => {
+      const absorbedItems: KitchenItem[] = [];
+      const remainingItems: KitchenItem[] = [];
+      let insertAt = -1;
+
+      for (const item of vessel.items) {
+        if (isOmeletteCompatible(item)) {
+          if (insertAt < 0) insertAt = remainingItems.length;
+          absorbedItems.push(item);
+        } else {
+          remainingItems.push(item);
+        }
+      }
+
+      const whiskedEggs = absorbedItems.filter((i) => i.defId === 'egg');
+      if (whiskedEggs.length === 0) return vessel;
+
+      const leadEgg = whiskedEggs.reduce(
+        (best, cur) => (cur.cookProgress > best.cookProgress ? cur : best),
+        whiskedEggs[0]
+      );
+
+      const totalEggsQty = Number(
+        whiskedEggs.reduce((sum, e) => sum + e.quantity, 0).toFixed(2)
+      );
+      const totalGrams = Number(
+        absorbedItems.reduce((sum, i) => sum + i.grams, 0).toFixed(1)
+      );
+      const maxRealCookedSec = absorbedItems.reduce(
+        (max, i) => Math.max(max, i.realLifeCookedSec),
+        0
+      );
+      const maxWhiskProgress = whiskedEggs.reduce(
+        (max, e) => Math.max(max, e.whiskProgress ?? 1),
+        0
+      );
+
+      const compositeOmelette: KitchenItem = {
+        id: leadEgg.id,
+        defId: 'egg',
+        quantity: totalEggsQty,
+        grams: Math.max(0.1, totalGrams),
+        cutStyle: 'whole',
+        stage: leadEgg.stage,
+        cookProgress: leadEgg.cookProgress,
+        caramelizeProgress: leadEgg.caramelizeProgress,
+        burnProgress: leadEgg.burnProgress,
+        temperatureC: leadEgg.temperatureC,
+        realLifeCookedSec: maxRealCookedSec,
+        lastHeatLevel: leadEgg.lastHeatLevel,
+        form: 'omelette',
+        whiskProgress: maxWhiskProgress,
+        constituents: absorbedItems,
+      };
+
+      const nextItems = [...remainingItems];
+      nextItems.splice(Math.max(0, insertAt), 0, compositeOmelette);
+
+      return {
+        ...vessel,
+        items: nextItems,
+      };
+    },
+  },
+];
+
+export function applyDishTransformRules(vessel: VesselState): VesselState {
+  const timeSinceStir = (vessel.elapsedSec ?? 0) - (vessel.lastStirSec ?? 0);
+  let next = vessel;
+  for (const rule of DISH_TRANSFORM_RULES) {
+    if (rule.matches(next, timeSinceStir)) {
+      next = rule.apply(next, timeSinceStir);
+    }
+  }
+  return next;
 }
 
 export function stepVessel(
@@ -258,6 +418,7 @@ export function stepVessel(
     return vessel;
   }
 
+  const nextElapsedSec = (vessel.elapsedSec ?? 0) + dtRealSec * userTimeScale;
   const isOff =
     vessel.type === 'baking_dish'
       ? vessel.ovenTemp === 0
@@ -503,13 +664,14 @@ export function stepVessel(
     };
   });
 
-  return {
+  return applyDishTransformRules({
     ...vessel,
+    elapsedSec: nextElapsedSec,
     temperatureC: nextTemp,
     items: nextItems,
     hasBurntBits: anyNewBurnt,
     burntLevel: Math.min(1, Math.max(0, maxBurn)),
-  };
+  });
 }
 
 export function getItemVisualColor(item: KitchenItem): string {
@@ -864,10 +1026,61 @@ interface AggregatedIngredient {
   tomatoSweetWeighted: number;
 }
 
+export function flattenConstituents(items: KitchenItem[]): KitchenItem[] {
+  const result: KitchenItem[] = [];
+  for (const item of items) {
+    if (item.constituents && item.constituents.length > 0) {
+      const hasSameDefInConstituents = item.constituents.some(
+        (c) => c.defId === item.defId
+      );
+      if (hasSameDefInConstituents) {
+        const synced = item.constituents.map((c) =>
+          c.defId === item.defId
+            ? {
+                ...c,
+                stage: item.stage,
+                cookProgress: item.cookProgress,
+                burnProgress: item.burnProgress,
+                temperatureC: item.temperatureC,
+                realLifeCookedSec: Math.max(
+                  c.realLifeCookedSec,
+                  item.realLifeCookedSec
+                ),
+                lastHeatLevel: item.lastHeatLevel,
+                form: item.form ?? c.form,
+              }
+            : c
+        );
+        result.push(...flattenConstituents(synced));
+      } else {
+        const fillings = flattenConstituents(item.constituents);
+        const fillingsGrams = fillings.reduce(
+          (sum, f) => sum + (Number.isFinite(f.grams) ? f.grams : 0),
+          0
+        );
+        const def = INGREDIENTS[item.defId];
+        const fallbackGrams = def
+          ? item.quantity * def.gramsPerUnit
+          : item.grams;
+        const baseGrams =
+          item.grams > fillingsGrams + 0.05
+            ? Number((item.grams - fillingsGrams).toFixed(1))
+            : fallbackGrams;
+        const { constituents: _omitted, ...baseItem } = item;
+        result.push({ ...baseItem, grams: baseGrams }, ...fillings);
+      }
+    } else {
+      result.push(item);
+    }
+  }
+  return result;
+}
+
 export function evaluateDish(
   platedItems: KitchenItem[],
   hadBurntBits: boolean
 ): DishEvaluation {
+  const flatItems = flattenConstituents(platedItems);
   const macros: DishMacros = {
     calories: 0,
     proteinG: 0,
@@ -887,7 +1100,7 @@ export function evaluateDish(
   };
 
   const byDefId = new Map<string, AggregatedIngredient>();
-  for (const item of platedItems) {
+  for (const item of flatItems) {
     const def = INGREDIENTS[item.defId];
     if (!def) continue;
     const safeGrams = Math.max(0, Number.isFinite(item.grams) ? item.grams : 0);
@@ -1013,6 +1226,18 @@ export function evaluateDish(
   const rawEgg = Boolean(
     eggEntry?.stages.has('raw') || eggEntry?.stages.has('warming')
   );
+  const hasWellCookedOmelette = flatItems.some(
+    (i) =>
+      i.defId === 'egg' &&
+      i.form === 'omelette' &&
+      (i.stage === 'cooked_through' || i.stage === 'seared')
+  );
+  const hasWellCookedScrambled = flatItems.some(
+    (i) =>
+      i.defId === 'egg' &&
+      i.form === 'scrambled' &&
+      (i.stage === 'cooked_through' || i.stage === 'seared')
+  );
 
   const hasSalt = byDefId.has('kosher_salt');
   const hasAcid = byDefId.has('lemon') || byDefId.has('tomato');
@@ -1070,6 +1295,17 @@ export function evaluateDish(
   if (cookedEgg) {
     score += 6;
     chefNotes.push('Egg is cooked gently until silky and set.');
+  }
+  if (hasWellCookedOmelette) {
+    score += 8;
+    chefNotes.push(
+      'Silky folded omelette cooked gently with tender texture and well-integrated fillings.'
+    );
+  } else if (hasWellCookedScrambled) {
+    score += 8;
+    chefNotes.push(
+      'Soft, creamy scrambled eggs folded gently over steady heat.'
+    );
   }
   if (rawEgg) {
     score -= 16;
@@ -1143,11 +1379,12 @@ export function generateRealLifeRecipe(
   log: ActionLogEntry[],
   platedItems: KitchenItem[]
 ): RealLifeRecipe {
+  const flatItems = flattenConstituents(platedItems);
   const ingTotals = new Map<
     string,
     { name: string; qty: number; unit: string; cut?: CutStyle }
   >();
-  for (const item of platedItems) {
+  for (const item of flatItems) {
     const def = INGREDIENTS[item.defId];
     if (!def) continue;
     const key = `${item.defId}_${item.cutStyle}`;
@@ -1201,7 +1438,7 @@ export function generateRealLifeRecipe(
     }
   }
   if (!ovenTempLabel) {
-    const ovenCooked = platedItems.find(
+    const ovenCooked = flatItems.find(
       (i) => i.lastHeatLevel?.startsWith('oven_') && i.lastHeatLevel !== 'oven_0'
     );
     if (ovenCooked) {
@@ -1230,19 +1467,19 @@ export function generateRealLifeRecipe(
     steps.push(`Preheat oven to ${ovenTempText} and prepare a baking dish.`);
   }
 
-  const hasCaramelizedOnion = platedItems.some(
+  const hasCaramelizedOnion = flatItems.some(
     (i) => i.defId === 'yellow_onion' && i.stage === 'caramelized'
   );
-  const hasSauteedOnion = platedItems.some(
+  const hasSauteedOnion = flatItems.some(
     (i) =>
       i.defId === 'yellow_onion' &&
       (i.stage === 'translucent' || i.stage === 'golden' || i.stage === 'seared')
   );
-  const hasAnyOnion = platedItems.some((i) => i.defId === 'yellow_onion');
-  const hasFat = platedItems.some((i) => INGREDIENTS[i.defId]?.isFat);
+  const hasAnyOnion = flatItems.some((i) => i.defId === 'yellow_onion');
+  const hasFat = flatItems.some((i) => INGREDIENTS[i.defId]?.isFat);
 
   if (hasFat) {
-    const fatNames = platedItems
+    const fatNames = flatItems
       .filter((i) => INGREDIENTS[i.defId]?.isFat)
       .map((i) => INGREDIENTS[i.defId].name.toLowerCase());
     const uniqueFats = Array.from(new Set(fatNames)).join(' and ');
@@ -1269,7 +1506,7 @@ export function generateRealLifeRecipe(
     steps.push('Toss in yellow onions lightly before serving.');
   }
 
-  const hasGarlic = platedItems.some((i) => i.defId === 'garlic');
+  const hasGarlic = flatItems.some((i) => i.defId === 'garlic');
   if (hasGarlic) {
     steps.push(
       ovenOnly
@@ -1278,7 +1515,7 @@ export function generateRealLifeRecipe(
     );
   }
 
-  const hasChicken = platedItems.some((i) => i.defId === 'chicken_breast');
+  const hasChicken = flatItems.some((i) => i.defId === 'chicken_breast');
   if (hasChicken) {
     steps.push(
       ovenOnly
@@ -1287,8 +1524,8 @@ export function generateRealLifeRecipe(
     );
   }
 
-  const hasPasta = platedItems.some((i) => i.defId === 'pasta');
-  const hasStock = platedItems.some((i) => i.defId === 'chicken_stock');
+  const hasPasta = flatItems.some((i) => i.defId === 'pasta');
+  const hasStock = flatItems.some((i) => i.defId === 'chicken_stock');
   const pastaVesselName = usedPot ? 'stockpot' : stovetopVesselName;
   if (hasPasta) {
     steps.push(
@@ -1308,7 +1545,7 @@ export function generateRealLifeRecipe(
     );
   }
 
-  const hasTomato = platedItems.some((i) => i.defId === 'tomato');
+  const hasTomato = flatItems.some((i) => i.defId === 'tomato');
   if (hasTomato) {
     steps.push(
       ovenOnly
@@ -1317,13 +1554,36 @@ export function generateRealLifeRecipe(
     );
   }
 
-  const hasEgg = platedItems.some((i) => i.defId === 'egg');
+  const hasEgg = flatItems.some((i) => i.defId === 'egg');
+  const hasOmelette = flatItems.some(
+    (i) => i.defId === 'egg' && i.form === 'omelette'
+  );
+  const hasScrambled = flatItems.some(
+    (i) => i.defId === 'egg' && i.form === 'scrambled'
+  );
+  const hasWhiskedEgg = flatItems.some(
+    (i) => i.defId === 'egg' && i.form === 'whisked'
+  );
   if (hasEgg) {
-    steps.push(
-      ovenOnly
-        ? `Crack egg into the baking dish and bake at ${ovenTempText} for 3–5 minutes until set to your liking.`
-        : `Add egg to the ${stovetopVesselName} and cook gently for 2–3 minutes until set to your liking.`
-    );
+    if (hasOmelette) {
+      steps.push(
+        `Whisk the eggs thoroughly, pour into the ${stovetopVesselName}, let set undisturbed until the edges firm, and fold gently over the fillings into an omelette.`
+      );
+    } else if (hasScrambled) {
+      steps.push(
+        `Whisk the eggs until smooth, pour into the ${stovetopVesselName}, and stir continuously over gentle heat until soft, creamy scrambled curds form.`
+      );
+    } else if (hasWhiskedEgg) {
+      steps.push(
+        `Whisk the eggs and cook gently in the ${stovetopVesselName} for 2–3 minutes until softly set.`
+      );
+    } else {
+      steps.push(
+        ovenOnly
+          ? `Crack egg into the baking dish and bake at ${ovenTempText} for 3–5 minutes until set to your liking.`
+          : `Add egg to the ${stovetopVesselName} and cook gently for 2–3 minutes until set to your liking.`
+      );
+    }
   }
 
   if (usedOven && (usedPan || usedPot)) {
@@ -1333,13 +1593,13 @@ export function generateRealLifeRecipe(
   }
 
   const seasoningNames: string[] = [];
-  if (platedItems.some((i) => i.defId === 'kosher_salt')) {
+  if (flatItems.some((i) => i.defId === 'kosher_salt')) {
     seasoningNames.push('kosher salt');
   }
-  if (platedItems.some((i) => i.defId === 'black_pepper')) {
+  if (flatItems.some((i) => i.defId === 'black_pepper')) {
     seasoningNames.push('cracked black pepper');
   }
-  if (platedItems.some((i) => i.defId === 'lemon')) {
+  if (flatItems.some((i) => i.defId === 'lemon')) {
     seasoningNames.push('fresh lemon juice');
   }
   if (seasoningNames.length > 0) {
@@ -1356,7 +1616,7 @@ export function generateRealLifeRecipe(
     steps.push('Combine your chosen ingredients and plate to serve.');
   }
 
-  const maxRealSec = platedItems.reduce(
+  const maxRealSec = flatItems.reduce(
     (acc, i) => Math.max(acc, i.realLifeCookedSec),
     0
   );

@@ -43,8 +43,6 @@ import { StoveCondiments3D, StoveCondimentId } from './StoveCondiments3D';
 
 import { PantryBasket, PrepIngredient } from './IngredientStations';
 
-export type { LightingMood };
-
 export interface SceneStats {
   fps: number;
   drawCalls: number;
@@ -714,7 +712,6 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
   const preCutGroupRef = useRef<THREE.Group>(null);
   const postCutGroupRef = useRef<THREE.Group>(null);
   const cutPopRef = useRef(0);
-  const lastContactTime = useRef(-Infinity);
   const contactPulseRef = useRef(useKitchenStore.getState().chopSeq);
   const chopItemId = useRef<string | undefined>(undefined);
   const chopAnimRef = useRef(0);
@@ -1134,7 +1131,6 @@ const KitchenWorldInner: React.FC<KitchenScene3DProps> = ({
             kitchenAudio.playChop();
             if (k === 0) {
               contactPulseRef.current = chopSeq;
-              lastContactTime.current = performance.now();
               if (preCutGroupRef.current) preCutGroupRef.current.visible = false;
               if (postCutGroupRef.current) {
                 postCutGroupRef.current.visible = true;

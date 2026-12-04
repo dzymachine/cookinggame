@@ -85,6 +85,28 @@ function buildFallbackPieces(
   return pieces;
 }
 
+function pushAroundHeroCenterpiece(
+  pieces: SkilletPieceSnapshot[],
+  itemId: string,
+  minRadius: number,
+  maxRadius: number
+): SkilletPieceSnapshot[] {
+  return pieces.map((p, idx) => {
+    const r = Math.hypot(p.x, p.z);
+    if (r >= minRadius) return p;
+    const fallbackAngle = idx * 2.39996 + hashSeed(`${itemId}_ring_${idx}`) * Math.PI * 2;
+    const nx = r > 0.002 ? p.x / r : Math.cos(fallbackAngle);
+    const nz = r > 0.002 ? p.z / r : Math.sin(fallbackAngle);
+    const radialT = hashSeed(`${itemId}_rad_${idx}`);
+    const targetR = THREE.MathUtils.lerp(minRadius, maxRadius, radialT);
+    return {
+      ...p,
+      x: nx * targetR,
+      z: nz * targetR,
+    };
+  });
+}
+
 interface PlatedItemMeta {
   item: KitchenItem;
   mode: 'instanced' | 'whole';
@@ -285,11 +307,32 @@ export const PlatedDish3D: React.FC = () => {
     return computeVesselEmulsion(virtualVessel);
   }, [platedItems, platedEmulsion?.mixProgress, platedHadBurntBits, vesselTempC]);
 
+  const heroEggItem = useMemo(() => {
+    return (
+      platedItems.find((it) => it.defId === 'egg' && it.form === 'omelette') ??
+      platedItems.find((it) => it.defId === 'egg' && it.form === 'scrambled') ??
+      null
+    );
+  }, [platedItems]);
+
+  const absorbedConstituentIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const it of platedItems) {
+      if (it.constituents) {
+        for (const c of it.constituents) {
+          ids.add(c.id);
+        }
+      }
+    }
+    return ids;
+  }, [platedItems]);
+
   const sauceRadius = useMemo(() => {
+    const minHeroRadius = heroEggItem ? 0.175 : 0.14;
     if (!emulsion.hasSauceBase) {
       return platedEmulsion?.sauceRadius && platedEmulsion.sauceRadius > 0
-        ? THREE.MathUtils.clamp(platedEmulsion.sauceRadius, 0.14, 0.23)
-        : 0.14;
+        ? THREE.MathUtils.clamp(platedEmulsion.sauceRadius, minHeroRadius, 0.23)
+        : minHeroRadius;
     }
     const computed = computePlatedSauceRadius(
       platedItems,
@@ -298,20 +341,24 @@ export const PlatedDish3D: React.FC = () => {
     );
     return THREE.MathUtils.clamp(
       Math.max(platedEmulsion?.sauceRadius ?? 0, computed),
-      0.14,
+      minHeroRadius,
       0.23
     );
-  }, [platedEmulsion?.sauceRadius, emulsion, platedItems, vesselTempC]);
+  }, [platedEmulsion?.sauceRadius, emulsion, platedItems, vesselTempC, heroEggItem]);
 
   const renderMetas = useMemo<PlatedItemMeta[]>(() => {
     const out: PlatedItemMeta[] = [];
-    let wholeIdx = 0;
+    let wholeIdx = heroEggItem ? 1 : 0;
     for (const item of platedItems) {
       if (isPureLiquid(item.defId)) continue;
       if (isMeltedButter(item, vesselTempC)) continue;
+      if (absorbedConstituentIds.has(item.id)) continue;
 
       const isSeasoning = item.defId === 'kosher_salt' || item.defId === 'black_pepper';
-      const isMulti = isSeasoning || item.defId === 'pasta' || item.cutStyle !== 'whole';
+      const isHeroCenterpiece = heroEggItem !== null && item.id === heroEggItem.id;
+      const isMulti =
+        !isHeroCenterpiece &&
+        (isSeasoning || item.defId === 'pasta' || item.cutStyle !== 'whole');
       const count = isMulti
         ? isSeasoning
           ? 16
@@ -322,13 +369,40 @@ export const PlatedDish3D: React.FC = () => {
       const mode: 'instanced' | 'whole' = isMulti ? 'instanced' : 'whole';
 
       const saved = platedPieceSnapshots[item.id];
-      const pieces =
-        saved && saved.length === count
-          ? saved
-          : buildFallbackPieces(item, mode, count, isSeasoning, wholeIdx);
-
-      if (mode === 'whole') {
-        wholeIdx += 1;
+      let pieces: SkilletPieceSnapshot[];
+      if (isHeroCenterpiece) {
+        pieces = [
+          {
+            x: 0,
+            z: 0,
+            rotY:
+              item.form === 'omelette'
+                ? 0.12
+                : saved?.[0]?.rotY ?? hashSeed(`${item.id}_rot`) * Math.PI * 2,
+            tiltX: 0,
+            tiltZ: 0,
+            baseY: 0.042,
+            scaleX: 1,
+            scaleZ: 1,
+            shade: 1,
+          },
+        ];
+      } else {
+        const basePieces =
+          saved && saved.length === count
+            ? saved
+            : buildFallbackPieces(item, mode, count, isSeasoning, wholeIdx);
+        pieces = heroEggItem
+          ? pushAroundHeroCenterpiece(
+              basePieces,
+              item.id,
+              isSeasoning ? 0.145 : 0.165,
+              0.205
+            )
+          : basePieces;
+        if (mode === 'whole') {
+          wholeIdx += 1;
+        }
       }
 
       const dissolveScale =
@@ -348,7 +422,14 @@ export const PlatedDish3D: React.FC = () => {
       });
     }
     return out;
-  }, [platedItems, platedPieceSnapshots, vesselTempC, emulsion]);
+  }, [
+    platedItems,
+    platedPieceSnapshots,
+    vesselTempC,
+    emulsion,
+    heroEggItem,
+    absorbedConstituentIds,
+  ]);
 
   if (platedItems.length === 0) return null;
 

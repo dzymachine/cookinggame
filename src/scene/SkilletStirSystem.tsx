@@ -188,9 +188,12 @@ export function computeWholeBowlLift(
   return Math.max(0, effR - 0.12) * 0.16 + Math.max(0, effR - 0.19) * 0.45;
 }
 
-function getWholeItemMaxR(defId: string): number {
+function getWholeItemMaxR(defId: string, form?: KitchenItem['form']): number {
   switch (defId) {
     case 'egg':
+      if (form === 'omelette') return 0.032;
+      if (form === 'whisked') return 0.04;
+      if (form === 'scrambled') return 0.055;
       return 0.085;
     case 'chicken_breast':
       return 0.12;
@@ -247,6 +250,8 @@ function getPieceSeparationRadius(
       case 'chicken_breast':
         return 0.088;
       case 'egg':
+        if (meta.item.form === 'whisked') return 0.035;
+        if (meta.item.form === 'omelette') return 0.085;
         return 0.095;
       case 'yellow_onion':
         return 0.075;
@@ -579,24 +584,73 @@ const WholeSkilletItem: React.FC<WholeSkilletItemProps> = ({
 }) => {
   const { item, glazeStrength, slumpFactor } = meta;
   const groupRef = useRef<THREE.Group>(null);
+  const popGroupRef = useRef<THREE.Group>(null);
+  const prevFormRef = useRef(item.form);
+  const popProgressRef = useRef(1);
+  const popActiveRef = useRef(false);
 
   useLayoutEffect(() => {
     registerGroup(item.id, groupRef.current);
     return () => {
       registerGroup(item.id, null);
     };
-  }, [item.id, registerGroup]);
+  }, [item.id, item.form, item.constituents?.length, registerGroup]);
+
+  useLayoutEffect(() => {
+    if (item.defId === 'egg' && item.form !== prevFormRef.current) {
+      prevFormRef.current = item.form;
+      popProgressRef.current = 0;
+      popActiveRef.current = true;
+    } else if (item.form !== prevFormRef.current) {
+      prevFormRef.current = item.form;
+    }
+  }, [item.defId, item.form]);
+
+  useFrame((_, rawDelta) => {
+    if (!popActiveRef.current || !popGroupRef.current) return;
+    const dt = Math.min(Math.max(rawDelta, 0.001), 0.05);
+    popProgressRef.current = Math.min(1, popProgressRef.current + dt / 0.24);
+    const t = popProgressRef.current;
+    const env = Math.sin(t * Math.PI);
+
+    if (item.form === 'yolk_broken') {
+      popGroupRef.current.scale.set(
+        1 + 0.14 * env,
+        1 - 0.16 * env,
+        1 + 0.14 * env
+      );
+    } else if (item.form === 'whisked') {
+      popGroupRef.current.scale.set(
+        1 + 0.11 * env,
+        1 - 0.08 * env,
+        1 + 0.11 * env
+      );
+    } else {
+      popGroupRef.current.scale.set(
+        1 - 0.04 * env,
+        1 + 0.14 * env,
+        1 - 0.04 * env
+      );
+    }
+
+    if (t >= 1) {
+      popGroupRef.current.scale.set(1, 1, 1);
+      popActiveRef.current = false;
+    }
+  });
 
   return (
     <group ref={groupRef}>
-      <FoodMesh3D
-        item={item}
-        scale={1}
-        inVessel={item.defId !== 'butter'}
-        glazeColor={emulsion.sauceColor}
-        glazeStrength={glazeStrength}
-        slump={slumpFactor}
-      />
+      <group ref={popGroupRef}>
+        <FoodMesh3D
+          item={item}
+          scale={1}
+          inVessel={item.defId !== 'butter'}
+          glazeColor={emulsion.sauceColor}
+          glazeStrength={glazeStrength}
+          slump={slumpFactor}
+        />
+      </group>
     </group>
   );
 };
@@ -1158,7 +1212,9 @@ function panVisualEqual(a: VesselState, b: VesselState): boolean {
       ia.defId !== ib.defId ||
       ia.cutStyle !== ib.cutStyle ||
       ia.stage !== ib.stage ||
-      ia.grams !== ib.grams
+      ia.grams !== ib.grams ||
+      ia.form !== ib.form ||
+      (ia.constituents?.length ?? 0) !== (ib.constituents?.length ?? 0)
     ) {
       return false;
     }
@@ -1167,6 +1223,14 @@ function panVisualEqual(a: VesselState, b: VesselState): boolean {
         Math.round(ia.cookProgress * 20) !== Math.round(ib.cookProgress * 20) ||
         Math.round(ia.caramelizeProgress * 20) !==
           Math.round(ib.caramelizeProgress * 20)
+      ) {
+        return false;
+      }
+    }
+    if (ia.defId === 'egg') {
+      if (
+        Math.round(ia.cookProgress * 20) !== Math.round(ib.cookProgress * 20) ||
+        Math.round(ia.burnProgress * 20) !== Math.round(ib.burnProgress * 20)
       ) {
         return false;
       }
@@ -1269,7 +1333,7 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
           ? 0.65
           : 1.0;
       const maxR = !isMulti
-        ? getWholeItemMaxR(item.defId)
+        ? getWholeItemMaxR(item.defId, item.form)
         : isSeasoning
           ? 0.195
           : 0.182;
@@ -1297,7 +1361,10 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
   // Stabilize Rapier proxy specs so cook/mix progress ticks never recreate colliders
   const proxyStructureKey = renderMetas
     .filter((m) => !m.isSeasoning)
-    .map((m) => `${m.item.id}:${m.item.defId}:${m.item.cutStyle}:${m.count}`)
+    .map(
+      (m) =>
+        `${m.item.id}:${m.item.defId}:${m.item.cutStyle}:${m.item.form ?? ''}:${m.count}`
+    )
     .join('|');
 
   const proxySpecs = useMemo<RapierProxySpec[]>(() => {
@@ -1377,6 +1444,7 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
   const rapierReadyRef = useRef(false);
   const proxyBodyMapRef = useRef<Map<string, RapierRigidBody>>(new Map());
   const knownItemIdsRef = useRef<Set<string>>(new Set());
+  const knownFormByIdRef = useRef<Map<string, KitchenItem['form']>>(new Map());
   const hasMountedRef = useRef(false);
   const pendingDropIdsRef = useRef<Set<string>>(new Set());
   const pendingTossRef = useRef(false);
@@ -1422,9 +1490,47 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
       if (!existing || existing.length !== meta.count) {
         const isNewDrop =
           hasMountedRef.current && !knownItemIdsRef.current.has(meta.item.id);
-        map.set(meta.item.id, createInitialPieces(meta, wholeIdx, isNewDrop));
+        const initialPieces = createInitialPieces(meta, wholeIdx, isNewDrop);
+        if (meta.item.defId === 'egg' && meta.item.form === 'omelette' && initialPieces[0]) {
+          initialPieces[0].x = 0;
+          initialPieces[0].z = 0;
+          initialPieces[0].rotY = THREE.MathUtils.clamp(
+            Math.atan2(Math.sin(initialPieces[0].rotY), Math.cos(initialPieces[0].rotY)),
+            -0.35,
+            0.35
+          );
+        }
+        map.set(meta.item.id, initialPieces);
         if (isNewDrop && !meta.isSeasoning) {
           pendingDropIdsRef.current.add(meta.item.id);
+        }
+      } else {
+        const prevForm = knownFormByIdRef.current.get(meta.item.id);
+        const transitionedToOmelette =
+          meta.item.defId === 'egg' &&
+          meta.item.form === 'omelette' &&
+          prevForm !== 'omelette';
+
+        for (let j = 0; j < existing.length; j++) {
+          const piece = existing[j];
+          if (transitionedToOmelette) {
+            const dist = Math.hypot(piece.x, piece.z);
+            if (dist > 0.015) {
+              piece.x *= 0.015 / dist;
+              piece.z *= 0.015 / dist;
+            }
+            piece.vx = 0;
+            piece.vz = 0;
+            const normRot = Math.atan2(Math.sin(piece.rotY), Math.cos(piece.rotY));
+            piece.rotY = THREE.MathUtils.clamp(normRot, -0.35, 0.35);
+            needsBodySyncRef.current = true;
+          }
+          const prevX = piece.x;
+          const prevZ = piece.z;
+          clampPieceInsideRadius(piece, meta.maxR);
+          if (piece.x !== prevX || piece.z !== prevZ) {
+            needsBodySyncRef.current = true;
+          }
         }
       }
       if (meta.mode === 'whole') {
@@ -1442,10 +1548,16 @@ export const SkilletStirSystem: React.FC<SkilletStirSystemProps> = ({
 
     for (const meta of renderMetas) {
       knownItemIdsRef.current.add(meta.item.id);
+      knownFormByIdRef.current.set(meta.item.id, meta.item.form);
     }
     for (const id of Array.from(knownItemIdsRef.current)) {
       if (!allVesselIds.has(id)) {
         knownItemIdsRef.current.delete(id);
+      }
+    }
+    for (const id of Array.from(knownFormByIdRef.current.keys())) {
+      if (!activeIds.has(id)) {
+        knownFormByIdRef.current.delete(id);
       }
     }
     for (const id of Array.from(meltedButterIdsRef.current)) {

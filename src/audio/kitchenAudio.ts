@@ -117,10 +117,6 @@ class KitchenAudioEngine {
     return ctx;
   }
 
-  public isMuted(): boolean {
-    return this.muted;
-  }
-
   public setMuted(muted: boolean): void {
     this.muted = muted;
     if (!muted) {
